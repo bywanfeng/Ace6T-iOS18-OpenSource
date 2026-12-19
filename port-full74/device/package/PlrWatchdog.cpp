@@ -89,10 +89,11 @@ class PlrWatchdogClock final : public AppleARMIODevice {
 public:
     bool start(IOService *provider) override {
         if (!IOService::start(provider)) return false;
-        __asm__ volatile("mrs %0, cntfrq_el0":"=r"(frequency));
         mach_timebase_info_data_t tb{};
         clock_timebase_info(&tb);
-        if (!frequency || !tb.numer || frequency*tb.numer!=uint64_t(tb.denom)*NSEC_PER_SEC) return false;
+        const uint64_t scaled=uint64_t(tb.denom)*NSEC_PER_SEC;
+        if (!tb.numer || !tb.denom || (scaled%tb.numer)!=0) return false;
+        frequency=scaled/tb.numer;
         for (auto &m:memory) {
             m=IOBufferMemoryDescriptor::withOptions(kIODirectionInOut,PAGE_SIZE,PAGE_SIZE);
             if (!m || !m->getBytesNoCopy()) return false;

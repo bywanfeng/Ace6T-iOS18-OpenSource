@@ -1,16 +1,20 @@
 --- a/fileset_layout.py
 +++ b/fileset_layout.py
-@@ -98,6 +98,33 @@
+@@ -98,6 +98,38 @@
          if used > self.mapped['__TEXT']:
              raise ValueError(f'No room for {used:#x} bytes in __PRELINK_TEXT: {self.mapped["__TEXT"]:#x} bytes of whole pages are free')
          const = self.roots['__DATA_CONST']
+-        self.reserve('__DATA_CONST', const['va'])
+-        self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
 +        # Keep the native constants and final init-array before every retained
 +        # kext. On D74AP the original __PRELINK_TEXT ends with unused RO pages.
-+        # Move only the root boundary. No retained address or permission changes.
++        # If no unoccupied RO pages remain, defer native constants into dedicated
++        # root segments after __PRELINK_INFO.
 +        first = min((b for b, e in self.occupied if const['va'] <= b < const['va'] + const['size']),
 +                    default=const['va'] + const['size'])
 +        size = align(self.segment('__DATA_CONST')['size']) + self.segment('__LASTDATA_CONST')['size']
 +        shift = align(max(0, const['va'] + size - first))
++        deferred_const = False
 +        if shift:
 +            text = self.roots['__PRELINK_TEXT']
 +            def prot(s):
@@ -26,14 +30,41 @@
 +                any(s['fileoff'] != s['va'] - cache.base or s['size'] != s['filesize']
 +                    for s in (text, const)) or edge % PAGE or
 +                any(b < const['va'] and e > edge for b, e in retained)):
-+                raise ValueError('No unoccupied read-only pages before native constants')
-+            text['filesize'] = text['size'] = text['size'] - shift
-+            const['va'] = edge
-+            const['fileoff'] -= shift
-+            const['filesize'] = const['size'] = const['size'] + shift
-         self.reserve('__DATA_CONST', const['va'])
-         self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
++                deferred_const = True
++            else:
++                text['filesize'] = text['size'] = text['size'] - shift
++                const['va'] = edge
++                const['fileoff'] -= shift
++                const['filesize'] = const['size'] = const['size'] + shift
++        self.deferred_const = deferred_const
++        if not deferred_const:
++            self.reserve('__DATA_CONST', const['va'])
++            self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
          # Native code follows selected kext code when space before __DATA allows;
+@@ -134,6 +166,14 @@
+         info = self.roots['__PRELINK_INFO']
+         info['va'] = self.allocate(info['size'])
+         info['fileoff'] = info['va'] - cache.base
++        if deferred_const:
++            for native_name, root_name in (('__DATA_CONST', '__KERN_DATACONST'), ('__LASTDATA_CONST', '__KERN_LASTDC')):
++                segment = self.segment(native_name)
++                address = self.allocate(segment['size'])
++                self.reserve(native_name, address)
++                self.roots[root_name] = dict(
++                    segment, name=root_name, source_name=native_name,
++                    va=address, fileoff=address - cache.base, filesize=segment['size'])
+         if deferred_code:
+             for native_name, root_name in (('__TEXT_EXEC', '__KERN_TEXT_EXEC'), ('__KLD', '__KERN_KLD')):
+                 segment = self.segment(native_name)
+@@ -261,6 +301,6 @@
+         ordered = sorted((s['va'], s['va'] + s['size']) for s in self.roots.values() if s['size'])
+         if any(a[1] > b[0] for a, b in zip(ordered, ordered[1:])):
+             raise ValueError('Root mappings overlap')
+-        if self.end('__LASTDATA_CONST') > min(b for b, e in self.occupied
+-                                            if self.roots['__DATA_CONST']['va'] <= b < self.roots['__DATA_CONST']['va'] + self.roots['__DATA_CONST']['size']):
++        if not self.deferred_const and self.end('__LASTDATA_CONST') > min(b for b, e in self.occupied
++                                                                          if self.roots['__DATA_CONST']['va'] <= b < self.roots['__DATA_CONST']['va'] + self.roots['__DATA_CONST']['size']):
+             raise ValueError('Native constants follow retained kext constants')
 --- a/fileset_segmented.py
 +++ b/fileset_segmented.py
 @@ -373,6 +373,10 @@

@@ -1,6 +1,6 @@
 --- a/osfmk/arm64/arm_vm_init.c
 +++ b/osfmk/arm64/arm_vm_init.c
-@@ -2078,10 +2078,32 @@
+@@ -2078,17 +2078,56 @@
  		assert(segLASTB);                                                      // kernel LAST can be empty, but it must have
  		                                                                       // a valid address for computations below.
  
@@ -37,7 +37,35 @@
  
  		// fileset has kext PLK_DATA_CONST under kernel collection DATA_CONST following kernel's LASTDATA_CONST
  		segKCDATACONSTB = (vm_offset_t) getsegdatafromheader(kc_mh,            "__DATA_CONST", &segSizeKCDATACONST);
-@@ -2258,6 +2280,12 @@
+ 		assert(segPLKDATACONSTB && !segSizePLKDATACONST);                      // kernel PLK_DATA_CONST must be empty
+ 		assert(segLASTDATACONSTB && segSizeLASTDATACONST);                     // kernel LASTDATA_CONST must be non-empty
+-		assert(segKCDATACONSTB <= segLASTDATACONSTB);                          // KC DATA_CONST must contain kernel LASTDATA_CONST
+-		assert(segKCDATACONSTB + segSizeKCDATACONST >= segLASTDATACONSTB + segSizeLASTDATACONST);
+-		segPLKDATACONSTB = segLASTDATACONSTB + segSizeLASTDATACONST;
+-		segSizePLKDATACONST = segSizeKCDATACONST - (segPLKDATACONSTB - segKCDATACONSTB);
++		unsigned long deferred_dc_size = 0, deferred_ldc_size = 0;
++		vm_offset_t deferred_dc = (vm_offset_t)getsegdatafromheader(kc_mh, "__KERN_DATACONST", &deferred_dc_size);
++		vm_offset_t deferred_ldc = (vm_offset_t)getsegdatafromheader(kc_mh, "__KERN_LASTDC", &deferred_ldc_size);
++		if (deferred_dc || deferred_ldc) {
++			if (!segKCDATACONSTB || !segSizeKCDATACONST || !deferred_dc || !deferred_dc_size ||
++			    !deferred_ldc || !deferred_ldc_size ||
++			    deferred_dc != segDATACONSTB || deferred_dc_size != segSizeDATACONST ||
++			    deferred_ldc != segLASTDATACONSTB || deferred_ldc_size != segSizeLASTDATACONST ||
++			    deferred_dc < segKCDATACONSTB || deferred_dc - segKCDATACONSTB < segSizeKCDATACONST ||
++			    deferred_ldc < deferred_dc || deferred_ldc - deferred_dc != deferred_dc_size ||
++			    ((deferred_dc | deferred_ldc) & PAGE_MASK)) {
++				panic("PLR110: inconsistent fileset const layout");
++			}
++			segPLKDATACONSTB = segKCDATACONSTB;
++			segSizePLKDATACONST = segSizeKCDATACONST;
++		} else {
++			assert(segKCDATACONSTB <= segLASTDATACONSTB);                          // KC DATA_CONST must contain kernel LASTDATA_CONST
++			assert(segKCDATACONSTB + segSizeKCDATACONST >= segLASTDATACONSTB + segSizeLASTDATACONST);
++			segPLKDATACONSTB = segLASTDATACONSTB + segSizeLASTDATACONST;
++			segSizePLKDATACONST = segSizeKCDATACONST - (segPLKDATACONSTB - segKCDATACONSTB);
++		}
+ 
+@@ -2258,6 +2297,15 @@
  	if (kernel_mach_header_is_in_fileset(&_mh_execute_header)) {
  		vm_kernel_etext = segTEXTEXECB + segSizeTEXTEXEC;
  		vm_kernel_slid_top = vm_slinkedit;
@@ -46,6 +74,9 @@
 +		}
 +		if (edata > vm_kernel_slid_top) {
 +			vm_kernel_slid_top = edata;
++		}
++		if (segLASTDATACONSTB + segSizeLASTDATACONST > vm_kernel_slid_top) {
++			vm_kernel_slid_top = segLASTDATACONSTB + segSizeLASTDATACONST;
 +		}
  	} else {
  		assert(segDATACONSTB == segTEXTB + segSizeTEXT);
