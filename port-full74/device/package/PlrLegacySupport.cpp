@@ -90,7 +90,7 @@ extern "C" void native_legacy_swap_validation_observed(bool accepted,unsigned re
         const auto n=__atomic_fetch_add(&metrics.rejected,1,__ATOMIC_RELAXED);
         // reason 2 precedes IOSurface decoding. Record the actual packed
         // layer request, without logging a pointer or holding it after return.
-        if(reason==2 && request && n<4){
+        if(reason==2 && request && n<16){
             auto *r=static_cast<const uint8_t *>(request);
             auto word=[r](unsigned offset){uint32_t v;memcpy(&v,r+offset,4);return v;};
             constexpr unsigned m=kRequestMasks,o=kRequestOptions,d=kRequestDims;

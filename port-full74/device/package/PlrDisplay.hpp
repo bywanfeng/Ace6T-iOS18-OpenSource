@@ -100,5 +100,6 @@ inline void copyScaled(Surface dst,Surface src){
 #include <IOKit/IOMemoryDescriptor.h>
 bool plr_gpu_scale(IOMemoryDescriptor *,plrdisplay::Surface,plrdisplay::Surface);
 IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t stride,IOMemoryDescriptor *allocation);
+IOReturn plr_blank_frame(IOMemoryMap *scan);
 bool plr_console_geometry(plrtouch::Layout &out);
 #endif

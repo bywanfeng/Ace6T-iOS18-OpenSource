@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "PlrScanout.hpp"
 #include "PlrSubmit.hpp"
+#include "PlrDisplay.hpp"
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSArray.h>
 #include <kern/task.h>
@@ -144,6 +145,18 @@ public:
         IOLockUnlock(gate);
         return result;
     }
+    IOReturn sendBlank(IOMemoryMap *current) {
+        if (!gate || !online()) return kIOReturnNotReady;
+        if (__atomic_load_n(&writer,__ATOMIC_ACQUIRE)==current_thread() ||
+            !IOLockTryLock(gate)) return kIOReturnBusy;
+        IOReturn result=kIOReturnNotReady;
+        __atomic_store_n(&writer,current_thread(),__ATOMIC_RELEASE);
+        if (granted() && lease.mapping==current)
+            result=plr_blank_frame(lease.mapping);
+        __atomic_store_n(&writer,static_cast<thread_t>(nullptr),__ATOMIC_RELEASE);
+        IOLockUnlock(gate);
+        return result;
+    }
     void stop(IOService *parent) override {
         revoke();
         IOService::stop(parent);
@@ -216,5 +229,13 @@ IOReturn submitCpuFrame(IOService *provider,IOMemoryDescriptor *memory,
     uint64_t allocation,uint64_t stride,uint64_t width,uint64_t height,
     uint32_t format,uint32_t planes) {
     return submitSurfaceFrame(provider,nullptr,nullptr,memory,allocation,stride,width,height,format,planes);
+}
+IOReturn submitLegacyBlank(IOService *provider,IOMemoryMap *current) {
+    auto *node=scanoutFor(provider);
+    if (!node || !current) return kIOReturnBadArgument;
+    node->retain();
+    const IOReturn result=node->sendBlank(current);
+    node->release();
+    return result;
 }
 }

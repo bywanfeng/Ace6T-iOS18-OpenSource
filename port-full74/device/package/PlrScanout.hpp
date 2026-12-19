@@ -26,6 +26,7 @@ IOReturn createScanout(const ScanLease &lease, IOService **result);
 IOMemoryMap *copyActiveScanout(IOService *provider);
 void quiesceScanout(IOService *provider);
 IOReturn submitLegacyCpu(IOService *provider, IOMemoryMap *current, OSObject *surface);
+IOReturn submitLegacyBlank(IOService *provider, IOMemoryMap *current);
 // Only a completed, immutable single CPU layer is accepted. The caller holds
 // the producer reference from validation through return. No GPU fence is implied.
 IOReturn submitCpuSurface(IOService *provider, OSObject *surface);

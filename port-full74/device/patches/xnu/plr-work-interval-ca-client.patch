@@ -1,0 +1,15 @@
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -95,7 +95,11 @@
+ 			return plr_sb_wi("copyin", 0, error, kret);
+ 		}
+ 
+-		if ((error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {
++		/* Match iOS 18.6.2 (22G100, xnu-11417.140.69~16 @ 0xfffffff0083fc7cc..0x83fc7f8):
++		 * WORK_INTERVAL_TYPE_CA_CLIENT (0x30000000) skips PRIV_WORK_INTERVAL here;
++		 * kern_work_interval_create() still enforces !GROUP, task_is_app(), and single WI. */
++		if ((create_params.wicp_create_flags & WORK_INTERVAL_TYPE_MASK) != WORK_INTERVAL_TYPE_CA_CLIENT &&
++		    (error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {
+ 			return plr_sb_wi("priv", create_params.wicp_create_flags, error, kret);
+ 		}
+ 

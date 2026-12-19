@@ -105,3 +105,27 @@ IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t s
     }
     return status;
 }
+IOReturn plr_blank_frame(IOMemoryMap *scan){
+    using namespace plrdisplay;
+    PE_Video v{};
+    if(!scan || !console(v) || scan->getPhysicalAddress()!=v.v_baseAddr ||
+       scan->getLength()!=v.v_height*v.v_rowBytes)return kIOReturnBadArgument;
+    unsigned idle=0;
+    if(!__atomic_compare_exchange_n(&drawing,&idle,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return kIOReturnBusy;
+    const uintptr_t base=scan->getVirtualAddress();
+    for(unsigned y=0;y<v.v_height;y++){
+        uintptr_t row=base+y*v.v_rowBytes;
+        if(!(row&7u) && !(v.v_width&1u)){
+            auto *out=reinterpret_cast<volatile uint64_t *>(row);
+            const uint64_t black=0xff000000ff000000ULL;
+            for(unsigned i=0;i<v.v_width/2;i++)out[i]=black;
+        }else{
+            auto *out=reinterpret_cast<volatile uint32_t *>(row);
+            for(unsigned x=0;x<v.v_width;x++)out[x]=0xff000000u;
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    __atomic_add_fetch(&posted,1u,__ATOMIC_RELEASE);
+    __atomic_store_n(&drawing,0u,__ATOMIC_RELEASE);
+    return kIOReturnSuccess;
+}

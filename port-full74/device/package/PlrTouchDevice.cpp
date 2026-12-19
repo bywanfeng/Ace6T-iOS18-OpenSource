@@ -65,8 +65,9 @@ static void install(IORegistryEntry *) {}
 enum {kSlots=256,kDispatch=198,kGetType=18,kGetInteger=23,kSetInteger=24,kGetFixed=25,kContacts=256};
 enum : uint32_t {kDigitizer=11,kX=0xB0000,kY=0xB0001,kIndex=0xB0005,kMask=0xB0007,kTouch=0xB0009,kMaskTouch=2,kFromEdgeTip=0x800};
 enum : uint16_t {kDivDispatch=0x1134,kDivGetType=0x8758,kDivGetInteger=0x02c5,kDivSetInteger=0x130e,kDivGetFixed=0xf637,kVptrDiscriminator=0xcda1};
-// PLR110 1272x2800 (~450 ppi): ~3 mm left/right (~54 px), ~3.6 mm top/bottom (~64 px).
-static const int32_t kEdgeX=54*65536/1272,kEdgeY=64*65536/2800;
+// PLR110 1272x2800 (~450 ppi): ~3 mm left/right (~54 px), ~3.6 mm top (~64 px),
+// ~7.2 mm bottom (~128 px) to catch natural thumb swipes from the Home bar.
+static const int32_t kEdgeX=54*65536/1272,kEdgeTopY=64*65536/2800,kEdgeBottomY=128*65536/2800;
 static void (*originalDispatch)(IOService *,OSObject *,IOOptionBits);
 static void **wrappedTable;
 static bool fromEdge[kContacts];
@@ -115,7 +116,7 @@ static bool mark(void *child) {
     if((mask&kMaskTouch) && touch) {
         const int32_t x=call<int32_t,uint32_t,IOOptionBits>(child,kGetFixed,kDivGetFixed,kX,0);
         const int32_t y=call<int32_t,uint32_t,IOOptionBits>(child,kGetFixed,kDivGetFixed,kY,0);
-        const bool edged=x<kEdgeX || x>65536-kEdgeX || y<kEdgeY || y>65536-kEdgeY;
+        const bool edged=x<kEdgeX || x>65536-kEdgeX || y<kEdgeTopY || y>65536-kEdgeBottomY;
         fromEdge[index]=edged;
         ++diag.begun;
         if(edged)++diag.edgeHits;
@@ -190,7 +191,7 @@ static void install(IORegistryEntry *driver) {
     *reinterpret_cast<void **>(driver)=ptrauth_sign_unauthenticated(copy,
         ptrauth_key_process_independent_data,
         ptrauth_blend_discriminator(driver,kVptrDiscriminator));
-    IOLog("PLR S3910 edge wrapper installed slots=%u edge=%d/%d\n",copied,kEdgeX,kEdgeY);
+    IOLog("PLR S3910 edge wrapper installed slots=%u edge=%d/%d/%d\n",copied,kEdgeX,kEdgeTopY,kEdgeBottomY);
 }
 #endif
 } // namespace edge

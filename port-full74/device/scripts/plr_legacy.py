@@ -19,9 +19,9 @@ def prepare_legacy(a,abi):
     exec(compile(code[start:stop],str(generator),'exec'),scope)
     src=a.out/'NativeLegacyDisplay.cpp'
     patch=kit/'PlrGop22G100.patch'
-    assert sha(patch)=='fcaa4a80a6748201c4127a58eb18f503c775b26b8bf42c538a4605a97e76e470'
+    assert sha(patch)=='1aaf6a2dcbb6ce46c214ebdbb41accb887bf1cc796bfa83f776b31a8dfc0d532'
     src.write_bytes(sp.check_output(['patch','-s','-o','-','-i',str(patch),str(original)]))
-    assert sha(src)=='ff6df6e252ca8f423df6a2ce9f9c42a357b0a06bcdc643a10d2fc515131a3bc3'
+    assert sha(src)=='69822be73aadcdb549747ec982de985fa022d4c02e02edb77ccba42b384ff6f2'
     a.includes.append(gop)
     original_object=a.compile(src,late=True)
     boot=a.compile(kit/'PlrLegacyStart.cpp')
