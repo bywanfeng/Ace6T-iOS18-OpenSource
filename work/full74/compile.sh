@@ -4,11 +4,13 @@ cd "$(dirname "$0")"
 umask 077
 d="$PWD"
 project="$(cd ../.. && pwd)"
+# shellcheck source=../../env.sh
+source "$project/env.sh"
 export WORKSPACE="$d/uefi/mu"
 export EDK_TOOLS_PATH="$project/work/mu-tools/edk2/BaseTools"
 export CONF_PATH="$d/conf"
 export PACKAGES_PATH="$WORKSPACE:$WORKSPACE/Platforms/OnePlus:$WORKSPACE/Silicon/Qualcomm:$WORKSPACE/Silicon/Silicium:$WORKSPACE/Common/Mu:$WORKSPACE/Common/Mu_OEM_Sample:$WORKSPACE/Mu_Basecore"
-export CLANG_BIN="$HOME/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin/"
+export CLANG_BIN="$PLR_CLANG_BIN"
 export PATH="$EDK_TOOLS_PATH/BinWrappers/PosixLike:$EDK_TOOLS_PATH/Source/C/bin:$CLANG_BIN:$PATH"
 export PYTHON_COMMAND=python3 PYTHONDONTWRITEBYTECODE=1 SOURCE_DATE_EPOCH=1797386400
 export PYTHONPATH="$EDK_TOOLS_PATH/Source/Python"

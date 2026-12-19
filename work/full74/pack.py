@@ -102,7 +102,7 @@ def pack():
         data=(t/'boot.img').read_bytes()
         info=bootimg.verify(t/'boot.img',image,b'',t/'empty',dict(header_version=4,pagesize=4096),'none')
         assert len(data)<805306368 and data[4096+0x8800000:4096+len(image)]==kernel
-        reference=read(D.parent/'mu-pass/out/56af9709f4047f63/roundtrip-20261217-033313.json')
+        reference=read(D/'conf/anchors/mu-pass-56af9709f4047f63.json')
         assert digest(stock)==reference['before_hashes']['boot_a']
         info.update(nonce=nonce,machine='PLR110',donor='D74AP',build='22G100',ios='18.6.2',
                     image_sha256=digest(data),image_bytes=len(data),stock_partition_sha256=digest(stock),

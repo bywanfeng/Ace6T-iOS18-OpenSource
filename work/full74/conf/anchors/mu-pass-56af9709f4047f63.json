@@ -1,0 +1,93 @@
+{
+  "image": "bfde03a544723bfa0eec125bc7b9eaea9b51ece388acd7d84b512b6dd6c5ed0a",
+  "requested_nonce": "56af9709f4047f63",
+  "events": [
+    [
+      "2026-12-17T03:33:13.949056+09:00",
+      "device",
+      [
+        "PLR110",
+        "OP6117L1",
+        "PLR110_17.0.1.200(CN01)",
+        "_a",
+        "1"
+      ]
+    ],
+    [
+      "2026-12-17T03:33:13.949883+09:00",
+      "request",
+      "temporary Mu pre-dispatch return"
+    ],
+    [
+      "2026-12-17T03:33:37.295595+09:00",
+      "matched_usb",
+      true
+    ],
+    [
+      "2026-12-17T03:33:38.043435+09:00",
+      "bootloader",
+      {
+        "product": "canoe",
+        "is-userspace": "no",
+        "current-slot": "a",
+        "slot-successful:a": "yes",
+        "unlocked": "yes",
+        "battery-soc-ok": "yes",
+        "max-download-size": "805306368"
+      }
+    ],
+    [
+      "2026-12-17T03:33:43.798707+09:00",
+      "temporary_boot",
+      {
+        "rc": 0,
+        "response": "< waiting for [redacted]>\nSending 'boot.img' (180388 KB)                     OKAY [  4.141s]\nBooting                                            OKAY [  0.234s]\nFinished. Total time: 4.492s"
+      }
+    ],
+    [
+      "2026-12-17T03:34:11.079207+09:00",
+      "after",
+      [
+        "PLR110",
+        "OP6117L1",
+        "PLR110_17.0.1.200(CN01)",
+        "_a",
+        "1"
+      ]
+    ],
+    [
+      "2026-12-17T03:34:11.123591+09:00",
+      "user_storage",
+      ""
+    ],
+    [
+      "2026-12-17T03:34:11.797297+09:00",
+      "hashes_unchanged",
+      {
+        "boot_a": true,
+        "init_boot_a": true,
+        "vendor_boot_a": true,
+        "abl_a": true,
+        "efisp": true
+      }
+    ],
+    [
+      "2026-12-17T03:34:12.605480+09:00",
+      "observed_stage",
+      6
+    ],
+    [
+      "2026-12-17T03:34:12.605849+09:00",
+      "android_confirmed",
+      true
+    ]
+  ],
+  "partition_writes_requested": false,
+  "before_hashes": {
+    "boot_a": "2f2bd45bb2039c7d397187b3faa592b2882c71ffdd7fa84d13abc9b6a1868f26",
+    "init_boot_a": "bbb7ce4b8d4b95e1495ead5e9fed78921cf9d16eab07acbf825ece027e3fc753",
+    "vendor_boot_a": "1c4857f15ea2fcc950fe74484ba663662c69294068d8c3a1ceb580c56db35de2",
+    "abl_a": "9f5c9235a16f94c8dda2bac7357b8d2e804ce54924bbb2e62f957599fa218c05",
+    "efisp": "42a373d67e8d30e399a0c03ba674e4343055e8c39e8ddb7764bc91685347556b"
+  }
+}

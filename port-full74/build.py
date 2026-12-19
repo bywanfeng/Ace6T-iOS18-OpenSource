@@ -13,7 +13,7 @@ board=port/'device'
 out=port/'out'
 profile=tomllib.loads((up/'profiles/os'/osid/'profile.toml').read_text())
 env={**os.environ,'PLR_PROJECT_ROOT':str(root),'GIT_NO_LAZY_FETCH':'1','GIT_ALLOW_PROTOCOL':'file','PYTHONDONTWRITEBYTECODE':'1','PYTHONUNBUFFERED':'1'}
-env['PATH']+=os.pathsep+str(Path.home()/'Library/Android/sdk/cmake/3.31.6/bin')
+env['PATH']+=os.pathsep+os.environ.get('PLR_CMAKE_BIN',str(Path.home()/'Library/Android/sdk/cmake/3.31.6/bin'))
 def git(repo,*args):
     return sp.check_output(['git','-C',repo,*args],text=True,env=env).strip()
 rev='137740473de6ce9026484f69eb3c5d1703cf77ee'

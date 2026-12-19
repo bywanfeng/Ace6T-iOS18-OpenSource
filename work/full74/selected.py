@@ -12,10 +12,10 @@ assert re.fullmatch('[0-9a-f]{16}',NONCE)
 OUT=BASE/'out'/NONCE
 IMAGE=OUT/'boot.img'
 MARKER='/sys/firmware/devicetree/base/chosen/unixnu,plr110-full74'
-SDK=Path.home()/'Library/Android/sdk/platform-tools'
+SDK=Path(os.environ.get('PLR_PLATFORM_TOOLS', str(Path.home()/'Library/Android/sdk/platform-tools')))
 TARGET=['PLR110','OP6117L1','PLR110_17.0.1.200(CN01)','1']
 PROPS=('ro.product.model','ro.product.device','ro.build.display.id','sys.boot_completed')
-REFERENCE=BASE.parent/'mu-pass/out/56af9709f4047f63/roundtrip-20261217-033313.json'
+REFERENCE=BASE/'conf/anchors/mu-pass-56af9709f4047f63.json'
 NAMES=['boot_a','init_boot_a','vendor_boot_a','abl_a','efisp']
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -45,7 +45,7 @@ def connected():
     # commands to the exact previously qualified PLR110 on a USB transport.
     rc,rows=call('adb','devices','-l')
     if rc:raise RuntimeError('Cannot list ADB devices')
-    anchor=read(BASE.parent/'mu-mmu/out/ad0c7ff4d93a9037/roundtrip-20261217-042033.json')
+    anchor=read(BASE/'conf/anchors/mu-mmu-ad0c7ff4d93a9037.json')
     if anchor['requested_nonce']!='ad0c7ff4d93a9037':raise RuntimeError('USB reference mismatch')
     matches=[]
     for row in rows.splitlines():

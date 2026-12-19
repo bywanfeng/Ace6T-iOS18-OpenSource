@@ -155,12 +155,12 @@
 ## 五、推荐的还债执行顺序
 
 1. **不动 R50 镜像本身**——先保留 `82f5e9074fafcfe9` 随时可做实机对照。
-2. **先做零风险结构还债（可离线立刻开工）**：
-   - 建立 `port-full74/device` + `work/full74` 核心代码的本地 Git 仓库（P1-5）；
-   - 重写精简根 [README.md](README.md) 为准确入口（P2-3）；
-   - 搬出 `port-d74` 里的 `fileset-reference` 并清掉剩余 ~1.2 GB `port-d74/`，收拢 2 个 roundtrip JSON 锚点（P1-3 第一、二刀）；
-   - 清理确认零引用的 `build-xnu-4k-baseline.sh`、`plr-kpi-reference.py`（P2-2）；
-   - 抽离统一 `env.sh` 消除硬编码 SDK 路径（P1-4）。
+2. **第一批零风险结构还债（已于 2026-12-19 完成）**：
+   - [x] 建立 `port-full74/device` + `work/full74` 核心代码的本地 Git 仓库（P1-5）；
+   - [x] 重写精简根 [README.md](README.md) 为准确入口（P2-3）；
+   - [x] 搬出 `port-d74` 里的 `fileset-reference` 至 `work/island/fileset-reference/` 并清掉 `port-d74/`，收拢 2 个 roundtrip JSON 锚点至 `work/full74/conf/anchors/` 并清掉 `work/mu-pass/`、`work/mu-mmu/`（P1-3 第一、二刀）；
+   - [x] 清理确认零引用的 `build-xnu-4k-baseline.sh`、`plr-kpi-reference.py`（P2-2）；
+   - [x] 抽离统一 [env.sh](env.sh) 并在 `compile.sh`、`build.py`、`photo.py`、`selected.py` 接入（P1-4）。
 3. **R50 实机回来后，针对真实数据开刀（P0）**：
    - 若 `PLR swap` 确认是 `blank=1` → 恢复 blank swap（P0-2）；
    - 根据 `dst=400` 耗时 → 砍掉多余 `flush_dcache64` / 每帧 `checkScaled()` / 升级 `copyScaled()`（P0-1）；

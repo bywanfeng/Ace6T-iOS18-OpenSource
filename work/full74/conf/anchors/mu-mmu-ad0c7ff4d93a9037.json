@@ -1,0 +1,111 @@
+{
+  "image": "b10e1b9a4c080e81ee52ddd247e3386e31f60755c3e62fa3b872e13e0519206f",
+  "requested_nonce": "ad0c7ff4d93a9037",
+  "events": [
+    [
+      "2026-12-17T04:20:33.299363+09:00",
+      "request",
+      "temporary Image with Mu, DarwinEnter, UniXNU MMU, arm_init diagnostic and C.11 return"
+    ],
+    [
+      "2026-12-17T04:20:56.095549+09:00",
+      "matched_usb",
+      true
+    ],
+    [
+      "2026-12-17T04:20:56.616581+09:00",
+      "bootloader",
+      {
+        "product": "canoe",
+        "is-userspace": "no",
+        "current-slot": "a",
+        "slot-successful:a": "yes",
+        "unlocked": "yes",
+        "battery-soc-ok": "yes",
+        "max-download-size": "805306368"
+      }
+    ],
+    [
+      "2026-12-17T04:21:01.395731+09:00",
+      "temporary_boot",
+      {
+        "rc": 0,
+        "response": "Sending 'boot.img' (180388 KB)                     OKAY [  4.134s]\nBooting                                            OKAY [  0.234s]\nFinished. Total time: 4.511s"
+      }
+    ],
+    [
+      "2026-12-17T04:21:35.344485+09:00",
+      "after",
+      [
+        "PLR110",
+        "OP6117L1",
+        "PLR110_17.0.1.200(CN01)",
+        "_a",
+        "1"
+      ]
+    ],
+    [
+      "2026-12-17T04:21:35.386113+09:00",
+      "boot_changed",
+      true
+    ],
+    [
+      "2026-12-17T04:21:35.870734+09:00",
+      "hashes_unchanged",
+      {
+        "boot_a": true,
+        "init_boot_a": true,
+        "vendor_boot_a": true,
+        "abl_a": true,
+        "efisp": true
+      }
+    ],
+    [
+      "2026-12-17T04:21:35.934755+09:00",
+      "user_storage",
+      ""
+    ],
+    [
+      "2026-12-17T04:21:35.935521+09:00",
+      "android_confirmed",
+      true
+    ],
+    [
+      "2026-12-17T04:21:36.551714+09:00",
+      "observed_stage",
+      7
+    ],
+    [
+      "2026-12-17T04:21:36.552120+09:00",
+      "observed_xnu",
+      true
+    ],
+    [
+      "2026-12-17T04:21:36.552402+09:00",
+      "observed_arm_init",
+      true
+    ]
+  ],
+  "before_hashes": {
+    "boot_a": "2f2bd45bb2039c7d397187b3faa592b2882c71ffdd7fa84d13abc9b6a1868f26",
+    "init_boot_a": "bbb7ce4b8d4b95e1495ead5e9fed78921cf9d16eab07acbf825ece027e3fc753",
+    "vendor_boot_a": "1c4857f15ea2fcc950fe74484ba663662c69294068d8c3a1ceb580c56db35de2",
+    "abl_a": "9f5c9235a16f94c8dda2bac7357b8d2e804ce54924bbb2e62f957599fa218c05",
+    "efisp": "42a373d67e8d30e399a0c03ba674e4343055e8c39e8ddb7764bc91685347556b"
+  },
+  "boot_before": "88956871dec65c44200affea075d8def20c71235b286a123092ba0916fb70271",
+  "device_identity": "fd8927ff5b2615ac100eb84d2ecacc37ca46362fb4137ce3de1129ead0b6781c",
+  "marker_absent": true,
+  "partition_writes_requested": false,
+  "usb_backend": "LIBUSB",
+  "battery_percent": 34,
+  "ce_before": "true",
+  "boot_after": "bfc9e7b9e00f9d03fa50353e9c214a95d27f5761aa60e89340c3133bb1052998",
+  "after_hashes": {
+    "boot_a": "2f2bd45bb2039c7d397187b3faa592b2882c71ffdd7fa84d13abc9b6a1868f26",
+    "init_boot_a": "bbb7ce4b8d4b95e1495ead5e9fed78921cf9d16eab07acbf825ece027e3fc753",
+    "vendor_boot_a": "1c4857f15ea2fcc950fe74484ba663662c69294068d8c3a1ceb580c56db35de2",
+    "abl_a": "9f5c9235a16f94c8dda2bac7357b8d2e804ce54924bbb2e62f957599fa218c05",
+    "efisp": "42a373d67e8d30e399a0c03ba674e4343055e8c39e8ddb7764bc91685347556b"
+  }
+}

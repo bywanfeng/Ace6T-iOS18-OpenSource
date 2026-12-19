@@ -9,7 +9,7 @@ folder=D/'logs/panel'
 folder.mkdir(parents=True,exist_ok=True)
 dest=folder/name
 if dest.exists():raise SystemExit('already copied: '+str(dest))
-adb=Path.home()/'Library/Android/sdk/platform-tools/adb'
+adb=Path(os.environ.get('PLR_PLATFORM_TOOLS', str(Path.home()/'Library/Android/sdk/platform-tools')))/'adb'
 def call(*args):
     return sp.run([adb,*args],env={**os.environ,'ADB_LIBUSB':'1'},capture_output=True,timeout=18)
 if b'usb_backend: LIBUSB' not in call('server-status').stdout:raise SystemExit('libusb not active')
