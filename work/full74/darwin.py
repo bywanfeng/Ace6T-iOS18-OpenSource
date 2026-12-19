@@ -1,6 +1,9 @@
 """Full, protocol-driven D74 DarwinBoot. Uses the existing verified media overlay."""
 from cable import D,W,F,put,replace,cut,src
-s=src('fw-d74/out/DarwinBoot-PLR.c')
+import subprocess
+s=subprocess.check_output(['patch','--batch','--fuzz=0','-s','-o','-','-i',
+    str(W.parent/'port-full74/device/patches/plr-darwin-audio.patch'),
+    str(W/'fw-d74/out/DarwinBoot-PLR.c')],text=True)
 s=replace(s,'#include "PlrPool.h"','''#include "PlrPool.h"
 #include "PlrSession.h"
 _Static_assert(sizeof(PlrLifetime)+PLR_LIFE_AT<=PLR_RECEIPT_OFFSET,"boot page overlap");

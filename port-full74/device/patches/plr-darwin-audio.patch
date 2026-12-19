@@ -1,0 +1,104 @@
+diff --git a/DarwinBoot-PLR.c b/DarwinBoot-PLR.c
+index e8a41f9..c6e800f 100644
+--- a/DarwinBoot-PLR.c
++++ b/DarwinBoot-PLR.c
+@@ -291,7 +291,7 @@ ParseKernel (CONST UINT8 *Data, UINTN Size, KERNEL *Kernel)
+ 
+ STATIC
+ BOOLEAN
+-AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINT64 *WindowSize, BOOLEAN *KeepPacked, UINTN *ExcludedOffset, UINTN *ExcludedCapacity, UINTN *InputsOffset)
++AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINTN *AudioHeapOffset, UINT64 *WindowSize, BOOLEAN *KeepPacked, UINTN *ExcludedOffset, UINTN *ExcludedCapacity, UINTN *InputsOffset)
+ {
+   UINT32 Properties;
+   UINT32 Children;
+@@ -303,6 +303,7 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+   UINTN  AddonCandidate;
+   UINTN  PolicyCandidate;
+   UINTN  MemoryCandidate;
++  UINTN  AudioHeapCandidate = MAX_UINTN;
+   UINTN  ExcludedCandidate;
+   UINTN  ExcludedLength;
+   UINTN  InputsCandidate;
+@@ -360,6 +361,11 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+       if ((MemoryCandidate != MAX_UINTN) || (Length != 8)) { return FALSE; }
+       MemoryCandidate = *Offset;
+     }
++    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "AudioPdHeap") == 0) {
++      if ((AudioHeapCandidate != MAX_UINTN) || (Length != 16) ||
++          (U64 (Data + *Offset) != 0) || (U64 (Data + *Offset + 8) != 0)) { return FALSE; }
++      AudioHeapCandidate = *Offset;
++    }
+     // The table the loader fills with the ranges of the window XNU must not use (MemoryWindow.h): empty pairs.
+     if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "darwinboot-memory-excluded") == 0) {
+       if ((ExcludedCandidate != MAX_UINTN) || (Length < 16) || (Length & 15) ||
+@@ -397,6 +403,10 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+     if ((Path != 2) || (*PolicyOffset != MAX_UINTN)) { return FALSE; }
+     *PolicyOffset = PolicyCandidate;
+   }
++  if (AudioHeapCandidate != MAX_UINTN) {
++    if ((Path != 2) || (*AudioHeapOffset != MAX_UINTN)) { return FALSE; }
++    *AudioHeapOffset = AudioHeapCandidate;
++  }
+   if (MemoryCandidate != MAX_UINTN) {
+     if ((Path != 1) || (*WindowSize != 0)) { return FALSE; }
+     *WindowSize = U64 (Data + MemoryCandidate);
+@@ -413,7 +423,7 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+   }
+   if (Children > (Size - *Offset) / 8) { return FALSE; }
+   for (Index = 0; Index < Children; Index++) {
+-    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, WindowSize, KeepPacked, ExcludedOffset, ExcludedCapacity, InputsOffset)) { return FALSE; }
++    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, AudioHeapOffset, WindowSize, KeepPacked, ExcludedOffset, ExcludedCapacity, InputsOffset)) { return FALSE; }
+   }
+   return TRUE;
+ }
+@@ -812,6 +822,8 @@ Boot (
+   VOID                            *Policies;
+   UINTN                           PolicySize;
+   UINTN                           PolicyOffset;
++  UINTN                           AudioHeapOffset = MAX_UINTN;
++  EFI_PHYSICAL_ADDRESS            AudioHeapAddress = 0;
+   UINT64                          PolicyAddress;
+   DARWIN_BOOT_ARGS                *Args;
+   EFI_MEMORY_DESCRIPTOR           *Map;
+@@ -909,7 +921,7 @@ Boot (
+   OutsideOffset = MAX_UINTN;
+   OutsideCapacity = 0;
+   if (!FindOutsideTable (Tree, TreeSize, &OutsideOffset, &OutsideCapacity)) { OutsideOffset = MAX_UINTN; }
+-  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &AudioHeapOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
+   if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; goto Fail; }
+@@ -1016,6 +1028,24 @@ Boot (
+   Args->DeviceTreeLength = (UINT32)TreeSize;
+   CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));
+   CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
++  if (AudioHeapOffset != MAX_UINTN) {
++    // Stock Audio PD uses a DMA32 pool. Reserve its heap from the firmware map.
++    EFI_PHYSICAL_ADDRESS Candidate = MAX_UINT32;
++    UINTN AudioHeapBytes = 3 * SIZE_1MB;
++    Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType,
++                                 EFI_SIZE_TO_PAGES (AudioHeapBytes), &Candidate);
++    if (!EFI_ERROR (Status)) {
++      AudioHeapAddress = Candidate;
++      ZeroMem ((VOID *)(UINTN)AudioHeapAddress, AudioHeapBytes);
++      WriteBackDataCacheRange ((VOID *)(UINTN)AudioHeapAddress, AudioHeapBytes);
++      WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + AudioHeapOffset), AudioHeapAddress);
++      WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + AudioHeapOffset + 8), AudioHeapBytes);
++      DEBUG ((DEBUG_ERROR, "DARWINBOOT: Audio PD heap pa=0x%lx size=0x%lx\n", AudioHeapAddress, (UINT64)AudioHeapBytes));
++    } else {
++      DEBUG ((DEBUG_ERROR, "DARWINBOOT: Audio PD heap allocation %r\n", Status));
++    }
++  }
++
+   if (Request->Ramdisk != NULL) {
+     if (KeepPacked) { CopyMem ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize); }
+     else { CopyRamdisk ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize, RamdiskPacked); }
+@@ -1213,6 +1243,7 @@ Fail:
+   if (Policies != NULL) { FreePool (Policies); }
+   if (TreePath != NULL) { FreePool (TreePath); }
+   if (Map != NULL) { FreePool (Map); }
++  if (AudioHeapAddress != 0) { gBS->FreePages (AudioHeapAddress, EFI_SIZE_TO_PAGES (3 * SIZE_1MB)); }
+   if (Address != 0) { gBS->FreePages (Address, EFI_SIZE_TO_PAGES (Allocated)); }
+   if (gST && gST->ConOut && gST->ConOut->OutputString) Print (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);
+   return Status;

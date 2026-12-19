@@ -29,8 +29,8 @@ class BoardArchive:
         self.records=[]
         self.objects=[]
         self.includes=[self.out,tree/'build/storage-abi/include',tree/'.cache/xnu-work/osfmk',kit]
-    def compile(self,src,extra=(),late=False,assembly_adapter=None):
-        rec=kernel/('osfmk/DEVELOPMENT/arm_vm_init.o.json' if src.suffix=='.c' else 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json')
+    def compile(self,src,extra=(),late=False,assembly_adapter=None,recipe=None):
+        rec=kernel/(recipe if recipe is not None else ('osfmk/DEVELOPMENT/arm_vm_init.o.json' if src.suffix=='.c' else 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'))
         cfg=json.loads(rec.read_text().strip().rstrip(','))
         dst=self.out/(src.stem+'.o')
         args=cfg['arguments']

@@ -1,0 +1,704 @@
+diff --git a/Ace6tAdsp.cpp b/Ace6tAdsp.cpp
+index 9fd473d..0de8964 100644
+--- a/Ace6tAdsp.cpp
++++ b/Ace6tAdsp.cpp
+@@ -41,7 +41,10 @@ namespace {
+ unsigned pendingWifiStage;
+ void startPendingWifi() {
+     const unsigned stage = __atomic_exchange_n(&pendingWifiStage, 0, __ATOMIC_ACQ_REL);
+-    if (stage) ace6t_wifi_survey_start(stage);
++    if (stage) {
++        IOLog("ACE6T_ADSP release WPSS stage=%u\n", stage);
++        ace6t_wifi_survey_start(stage);
++    }
+ }
+ constexpr uint16_t kAdspHost = 2, kSmpIn = 443, kSmpOut = 429;
+ constexpr uint16_t kCrashReason = 423;
+@@ -1075,13 +1078,24 @@ int probeProtectedSpeaker(Ace6tSmemBus &bus, QcomGlinkChannel *channel, Ace6tAud
+         unsigned maxDepth = 0;
+         /* BUILD101_LIVE_HAL_SUMMARY */
+         uint64_t nextHalLog = 0, halLogInterval = 0;
++        uint32_t traceSamples = 0, lastSummary = ~0u, lastSignal = 0;
+         nanoseconds_to_absolutetime(500000000ULL, &halLogInterval);
+         while (!status) {
+             const auto halNow = mach_absolute_time();
+             if (halNow >= nextHalLog) {
+                 nextHalLog = halNow + halLogInterval;
+                 if (halPublished) {
+-                    speakerLog(CloseResult, ace6t_audio_hal_summary());
++                    const uint32_t summary = ace6t_audio_hal_summary();
++                    speakerLog(CloseResult, summary);
++                    // First route transition, first non-silent buffer and one
++                    // update per 30 s while streaming. Never log PCM data.
++                    if (traceSamples++ % 60u == 0 || (summary != lastSummary &&
++                        ((summary ^ lastSummary) & 0xffff)) || (!lastSignal && appSignal))
++                        IOLog("PLR audio HAL maps=%u route=%x starts=%u writes=%u periods=%u signal=%u\n",
++                              ace6t_audio_maps(), (summary >> 2) & 0x3fff, (summary >> 16) & 255,
++                              summary >> 24, appPeriods, appSignal);
++                    lastSummary = summary;
++                    lastSignal = appSignal;
+                     speakerLog(SpeakerFrames, (appPeriods & 0xffffu) | ((appSignal & 0xffffu) << 16));
+                 }
+             }
+@@ -1382,13 +1396,27 @@ int runAdsp() {
+             for (const auto &pin : pins) if (pin.bytes) pin.write(4, 0);
+         }
+     } amplifierReset;
++    bool sensorsOnly = false;
+     if (amplifierProbe >= 1 && amplifierProbe <= 6) {
+         const int result = probeAmplifiers(db, rsc, amplifierProbe >= 2, amplifierReset.pins);
++        IOLog("ACE6T_ADSP amplifier probe mode=%u status=%d\n", amplifierProbe, result);
+         speakerLog(SpeakerFrames, result);
+-        if (amplifierProbe < 3 || result) return result;
+-        // Both OTP reads passed. Preserve that result after the graph and HAL
+-        // take over the speaker trace. Reset remains deasserted until teardown.
+-        startup(StartupTag, 0x33524441); // ADR3: muted amplifier wake completed
++        if (amplifierProbe < 3) return result;
++        if (result) {
++            // A failed amplifier is not a failed sensor hub. Continue only
++            // after the rail vote succeeded and the two reset lines exist.
++            // Keep both amplifiers in reset, and never request an audio RPC,
++            // DMA or speaker graph on this path.
++            unsigned motion = 0;
++            if (!amplifierReset.pins[0].bytes || !amplifierReset.pins[1].bytes ||
++                !PE_parse_boot_argn("plr-motion", &motion, sizeof(motion)) || motion != 1)
++                return result;
++            for (const auto &pin : amplifierReset.pins) pin.write(4, 0);
++            sensorsOnly = true;
++            IOLog("ACE6T_ADSP sensors only, amplifier reset status=%d\n", result);
++        } else {
++            startup(StartupTag, 0x33524441); // ADR3: muted amplifier wake completed
++        }
+     }
+     status = smp.announce(bus);
+     if (status) return status;
+@@ -1449,7 +1477,7 @@ int runAdsp() {
+             startupPhase(DspWaitFinished);
+             if (!status) {
+                 store(Stage, FirmwareReady);
+-                status = queryApm(bus, &dma, &rpc);
++                status = sensorsOnly ? queryApm(bus) : queryApm(bus, &dma, &rpc);
+             }
+         }
+         store(Error, static_cast<uint32_t>(status));
+@@ -1494,15 +1522,11 @@ int runAdsp() {
+ }
+ 
+ void adspWorker(void *, wait_result_t) {
+-    for (unsigned second = 0; second < 180 && native_legacy_retired_frames < 15; ++second) IOSleep(1000);
+-    const uint32_t frames = native_legacy_retired_frames;
+-    startup(DesktopFrames, frames);
+-    int result = ETIMEDOUT;
+-    if (frames >= 15) {
+-        startupPhase(Preparing);
+-        result = runAdsp();
+-        startupPhase(ProbeFinished);
+-    }
++    startup(DesktopFrames, native_legacy_retired_frames);
++    startupPhase(Preparing);
++    IOLog("ACE6T_ADSP starting before WPSS\n");
++    const int result = runAdsp();
++    startupPhase(ProbeFinished);
+     store(Error, static_cast<uint32_t>(result));
+     if (!result) store(Stage, ApmReady);
+     startPendingWifi();
+@@ -1618,6 +1642,7 @@ extern "C" void ace6t_adsp_probe(void) {
+             startup(1, static_cast<uint32_t>(status));
+             startup(StartupTag, 0x31555341); // ASU1
+         }
++        startPendingWifi();
+         return;
+     }
+     if (!PE_parse_boot_argn("ace6t-adsp-probe", &enabled, sizeof(enabled)) || enabled != 1) return;
+@@ -1628,7 +1653,11 @@ extern "C" void ace6t_adsp_probe(void) {
+     thread_t thread;
+     const kern_return_t status = kernel_thread_start(adspWorker, nullptr, &thread);
+     if (status == KERN_SUCCESS) thread_deallocate(thread);
+-    else store(Error, status);
++    else {
++        store(Error, status);
++        IOLog("ACE6T_ADSP worker failed=%d\n", status);
++        startPendingWifi();
++    }
+ }
+ 
+ extern "C" void ace6t_adsp_snapshot(volatile uint32_t *record) {
+diff --git a/Ace6tWifiNet.cpp b/Ace6tWifiNet.cpp
+index b9e0101..fccc1d0 100644
+--- a/Ace6tWifiNet.cpp
++++ b/Ace6tWifiNet.cpp
+@@ -4,11 +4,15 @@
+ #include <IOKit/IOPlatformExpert.h>
+ #include <IOKit/IOUserClient.h>
+ #include <libkern/c++/OSData.h>
++#include <libkern/c++/OSDictionary.h>
++#include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSString.h>
+ #include <libkern/c++/OSSymbol.h>
+ #include <mach/kmod.h>
+ 
+ extern "C" {
+ #include <kern/clock.h>
++#include <mach/mach_time.h>
+ #include <net/bpf.h>
+ #include <net/ethernet.h>
+ #include <net/if.h>
+@@ -27,6 +31,8 @@ extern "C" {
+ }
+ 
+ #include "Ace6tWifiNet.h"
++#include "WifiScan.h"
++#include "WifiScanResult.h"
+ 
+ extern kmod_info_t g_kernel_kmod_info;
+ extern "C" void ace6t_wifi_class_init(void) __asm__("__GLOBAL__sub_I_Ace6tWifiNet.cpp");
+@@ -36,14 +42,19 @@ namespace {
+ uint32_t wifiDaemonPid, registryOpens;
+ }
+ 
+-// iPadOS 17 discovers the station through IORegistry and exchanges Apple80211
+-// requests with the BSD interface. IONetworkingFamily owns its own stack service.
++// The 22G100 PLR fileset omits IONetworkingFamily. Follow Nuwa's iOS
++// registry hierarchy so InterfaceNamer sees the same BSD station as wifid.
++class IONetworkInterface : public IOService {
++    OSDeclareDefaultStructors(IONetworkInterface)
++};
++OSDefineMetaClassAndStructors(IONetworkInterface, IOService)
++
+ class IO80211Controller : public IOService {
+     OSDeclareDefaultStructors(IO80211Controller)
+ };
+ OSDefineMetaClassAndStructors(IO80211Controller, IOService)
+ 
+-class IO80211Interface : public IOService {
++class IO80211Interface : public IONetworkInterface {
+     OSDeclareDefaultStructors(IO80211Interface)
+ public:
+     IOReturn newUserClient(task_t, void *, UInt32, OSDictionary *, IOUserClient **) override {
+@@ -51,7 +62,7 @@ public:
+         return kIOReturnUnsupported;
+     }
+ };
+-OSDefineMetaClassAndStructors(IO80211Interface, IOService)
++OSDefineMetaClassAndStructors(IO80211Interface, IONetworkInterface)
+ 
+ /* BUILD103_SKYWALK_IFACE */
+ class AppleWLANDriver : public IO80211Controller {
+@@ -64,6 +75,94 @@ class IO80211SkywalkInterface : public IO80211Interface {
+ };
+ OSDefineMetaClassAndStructors(IO80211SkywalkInterface, IO80211Interface)
+ 
++// This board already allocates the lowest free en unit and attaches the
++// physical ifnet before publishing. Only confirm naming for that interface.
++// No external methods, arbitrary property writes, radio or link operations.
++class IONetworkStackUserClient final : public IOUserClient {
++    OSDeclareDefaultStructors(IONetworkStackUserClient)
++    IONetworkInterface *station = nullptr;
++    unsigned unit = 0;
++public:
++    void bind(IONetworkInterface *net, unsigned index) {
++        net->retain();
++        station = net;
++        unit = index;
++    }
++    void free() override {
++        OSSafeReleaseNULL(station);
++        IOUserClient::free();
++    }
++    IOReturn clientClose() override {
++        terminate();
++        return kIOReturnSuccess;
++    }
++    IOReturn setProperties(OSObject *properties) override {
++        if (!station || isInactive() || station->isInactive()) return kIOReturnOffline;
++        auto *dict = OSDynamicCast(OSDictionary, properties);
++        if (!dict) return kIOReturnBadArgument;
++        auto *cmd = OSDynamicCast(OSNumber, dict->getObject("IONetworkStackUserCommand"));
++        auto *index = OSDynamicCast(OSNumber, dict->getObject("IOInterfaceUnit"));
++        auto *entry = OSDynamicCast(OSNumber, dict->getObject("IORegistryEntryID"));
++        auto *path = OSDynamicCast(OSString, dict->getObject("IOPathMatch"));
++        if ((!cmd && dict->getObject("IONetworkStackUserCommand")) ||
++            (!index && dict->getObject("IOInterfaceUnit")) ||
++            (!entry && dict->getObject("IORegistryEntryID")) ||
++            (!path && dict->getObject("IOPathMatch"))) return kIOReturnBadArgument;
++        const auto action = cmd ? cmd->unsigned64BitValue() : 0;
++        if (action > 2) return kIOReturnUnsupported;
++        if (action != 2 && !entry && !path && !index) return kIOReturnBadArgument;
++        if (entry && entry->unsigned64BitValue() != station->getRegistryEntryID()) return kIOReturnNotFound;
++        if (path) {
++            char actual[512];
++            int length = sizeof(actual);
++            if (!station->getPath(actual, &length, gIOServicePlane) || !path->isEqualTo(actual))
++                return kIOReturnNotFound;
++        }
++        if (index && action == 0 && index->unsigned64BitValue() != unit) return kIOReturnExclusiveAccess;
++        if (index && action == 1 && index->unsigned64BitValue() > unit) return kIOReturnNoResources;
++        if (!station->getProperty("BSD Name")) return kIOReturnNotReady;
++        IOLog("Ace6t Wi-Fi: network naming command=%u matched en%u\n", unsigned(action), unit);
++        return kIOReturnSuccess;
++    }
++};
++OSDefineMetaClassAndStructors(IONetworkStackUserClient, IOUserClient)
++
++class IONetworkStack final : public IOService {
++    OSDeclareDefaultStructors(IONetworkStack)
++    IONetworkInterface *station = nullptr;
++    unsigned unit = 0;
++public:
++    void bind(IONetworkInterface *net, unsigned index) {
++        net->retain();
++        station = net;
++        unit = index;
++    }
++    void free() override {
++        OSSafeReleaseNULL(station);
++        IOService::free();
++    }
++    IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *props,
++                          IOUserClient **out) override {
++        if (!task || !out) return kIOReturnBadArgument;
++        if (!station || isInactive() || station->isInactive()) return kIOReturnOffline;
++        auto *client = OSTypeAlloc(IONetworkStackUserClient);
++        if (!client) return kIOReturnNoMemory;
++        const bool attached = client->initWithTask(task, security, type, props) && client->attach(this);
++        if (attached) {
++            client->bind(station, unit);
++            if (client->start(this)) {
++                *out = client;
++                IOLog("Ace6t Wi-Fi: network namer opened type=%u en%u\n", unsigned(type), unit);
++                return kIOReturnSuccess;
++            }
++            client->detach(this);
++        }
++        client->release();
++        return kIOReturnError;
++    }
++};
++OSDefineMetaClassAndStructors(IONetworkStack, IOService)
++
+ namespace {
+ struct Request {
+     char ifname[IFNAMSIZ];
+@@ -94,20 +193,7 @@ struct ChannelList {
+     RadioChannel entries[401];
+     uint32_t reserved;
+ };
+-struct Result {
+-    uint32_t version;
+-    RadioChannel channel;
+-    uint16_t noiseKnown;
+-    int16_t noise, snr, rssi;
+-    uint16_t beaconInterval, capability;
+-    uint8_t bssid[6], rateCount, reserved0;
+-    uint32_t rates[15];
+-    uint8_t ssidBytes, ssid[32], reserved1[3];
+-    uint32_t ageMs;
+-    uint8_t flags, reserved2;
+-    uint16_t ieBytes;
+-    uint8_t ies[1024];
+-};
++using Result = sheng_wifi_scan_result;
+ struct AssociationRequest {
+     uint32_t version;
+     uint16_t mode, authLower, authUpper, reserved;
+@@ -137,14 +223,16 @@ static_assert(sizeof(AssociationRequest27) == 656 &&
+               offsetof(AssociationRequest27, key) == 76,
+     "iOS 27 Apple80211 association ABI");
+ static_assert(sizeof(ChannelList) == 4824, "Apple80211 channel-list ABI");
+-static_assert(sizeof(Result) == 1164 && offsetof(Result, ies) == 0x8c, "Apple80211 scan-result ABI");
++static_assert(sizeof(Result) == 0x8e8 && offsetof(Result, elements) == 0x8c &&
++              offsetof(Result, timestamp) == 0x8d0, "Apple80211 scan-result ABI");
+ 
+ IOLock *lock;
+ ifnet_t interface;
+ IO80211Controller *controller;
+ IO80211Interface *registryInterface;
++IONetworkStack *networkStack;
+ char ifname[IFNAMSIZ], country[3];
+-bool online, radioOn, scanPending, scanRunning, linked;
++bool online, radioOn, scanPending, scanRunning, cachedScan, linked;
+ bool joinPending, connecting;
+ uint32_t joinGeneration, associationResult = 2;
+ Ace6tWifiJoinRequest pendingJoin;
+@@ -189,6 +277,18 @@ void postEvent(unsigned code, const void *payload = nullptr, unsigned size = 0)
+     kev_post_msg(&event);
+ }
+ 
++void postBssid(const uint8_t *bssid) {
++    struct BssidEvent {
++        uint32_t version;
++        uint8_t bssid[6], pad[10];
++        uint32_t reason;
++    } event{};
++    static_assert(sizeof(event) == 24 && offsetof(BssidEvent, reason) == 20, "22G100 BSSID event");
++    event.version = 1;
++    if (bssid) memcpy(event.bssid, bssid, sizeof(event.bssid));
++    postEvent(kBssidEvent, &event, sizeof(event));
++}
++
+ void postSignalEvent(int32_t rssi) {
+     // 21H461 IO80211 __dispatchlqmChangedEvent requires 184 bytes. Byte 0
+     // marks the aggregate RSSI at offset 4 valid; other measurements are absent.
+@@ -205,7 +305,7 @@ void postSignalEvent(int32_t rssi) {
+     postEvent(kRssiEvent, &event, sizeof(event));
+ }
+ 
+-void postAssociationEvent() {
++void postAssociationEvent(const uint8_t *bssid = nullptr) {
+     // 21H461 __dispatchAsyncAssocEvent reads three 44-byte attempts after
+     // a 16-byte prefix and a reason at 0x94, even for a legacy ASSOC_DONE.
+     // A non-four-byte payload selects its normal AssociateResult ioctl.
+@@ -219,6 +319,8 @@ void postAssociationEvent() {
+     } event{};
+     static_assert(sizeof(AssociationEvent) == 540,
+         "iOS 27 Apple80211 ASSOC_DONE event ABI");
++    // 22G100 reads the first AP after a 16-byte prefix and gets the result via IOC 21.
++    if (bssid) memcpy(event.attempts[0] + 0x10, bssid, 6);
+     postEvent(kAssociateEvent, &event, sizeof(event));
+ }
+ 
+@@ -227,7 +329,7 @@ void postAssociationDown() {
+     event.down = 1;
+     postEvent(kLinkEvent, &event, sizeof(event));
+     postEvent(kSsidEvent);
+-    postEvent(kBssidEvent);
++    postBssid(nullptr);
+ }
+ 
+ void postLinkEvent(ifnet_t ifp, bool active) {
+@@ -289,28 +391,29 @@ int readScanResult(const Request &request, bool current = false) {
+     const uint64_t receivedAt = bss.seenAt;
+     if (!current) ++cursor;
+     result.version = 1;
+-    result.channel = channelFor(bss.frequency);
++    const auto ch = channelFor(bss.frequency);
++    result.ch = {ch.version, ch.number, ch.flags};
+     result.rssi = bss.rssi;
+     result.snr = bss.snr;
+     if (bss.snr > 0) {
+-        result.noiseKnown = 1;
++        result.noise_known = 1;
+         result.noise = bss.rssi - bss.snr;
+     }
+-    result.beaconInterval = bss.beaconInterval;
++    result.beacon_interval = bss.beaconInterval;
+     result.capability = bss.capability;
+     memcpy(result.bssid, bss.bssid, sizeof(result.bssid));
+-    result.ssidBytes = bss.ssidBytes;
+-    memcpy(result.ssid, bss.ssid, result.ssidBytes);
+-    result.ieBytes = bss.ieBytes;
+-    memcpy(result.ies, bss.ies, result.ieBytes);
+-    IOLockUnlock(lock);
+-
+-    uint64_t age;
++    result.ssid_length = bss.ssidBytes;
++    memcpy(result.ssid, bss.ssid, result.ssid_length);
++    uint64_t age, now;
+     absolutetime_to_nanoseconds(mach_absolute_time() - receivedAt, &age);
++    absolutetime_to_nanoseconds(mach_continuous_time(), &now);
+     age /= 1000000;
+-    result.ageMs = age > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(age);
++    sheng_wifi_scan_result_stamp(&result, bss.ies,
++        bss.ieBytes <= sizeof(bss.ies) ? bss.ieBytes : sizeof(bss.ies),
++        age > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(age), now, request.length);
++    IOLockUnlock(lock);
+     const int status = copyReply(request, &result, sizeof(result));
+-    if (!status && !current && result.ssidBytes)
++    if (!status && !current && result.ssid_length)
+         __atomic_fetch_add(&resultsRead, 1, __ATOMIC_RELAXED);
+     return status;
+ }
+@@ -369,7 +472,7 @@ int setRequest(ifnet_t ifp, const Request &request) {
+             pendingJoin.keyBytes = keyBytes;
+             pendingJoin.keyCipher = keyCipher;
+             memcpy(pendingJoin.key, key, keyBytes);
+-            associationResult = 0xffff; // 0xffff = in progress for iOS 27 _dispatchAsyncAssocEvent IOC 21 poll
++            associationResult = 0; // 22G100 IOC 21: pending
+             joinPending = true;
+         } else {
+             __atomic_fetch_add(&assocErrors, 1, __ATOMIC_RELAXED);
+@@ -438,6 +541,23 @@ int setRequest(ifnet_t ifp, const Request &request) {
+     if (request.type != Scan && request.type != ScanMultiple) { __atomic_store_n(&lastUnsupType, request.type | 0x8000u, __ATOMIC_RELAXED); return EOPNOTSUPP; }
+ 
+     Ace6tWifiScanRequest scan{};
++    uint32_t scanType = 0;
++    if (request.type == ScanMultiple && request.length >= SHENG_WIFI_SCAN_TYPE + 4) {
++        uint8_t raw[SHENG_WIFI_SCAN_TYPE + 4];
++        if (copyin(request.data, raw, sizeof(raw))) return EFAULT;
++        sheng_wifi_scan_multiple names{};
++        if (sheng_wifi_scan_multiple_parse(raw, sizeof(raw), &names)) return EINVAL;
++        const uint8_t *target = nullptr;
++        uint32_t length = 0;
++        sheng_wifi_scan_multiple_target(&names, &target, &length);
++        if (target) {
++            memcpy(scan.ssid, target, length);
++            scan.ssidBytes = length;
++        }
++        scanType = names.scan_type;
++    } else if (request.type == Scan && request.length >= 0x38) {
++        if (copyin(request.data + 0x34, &scanType, sizeof(scanType))) return EFAULT;
++    }
+     // An ordinary scan request can carry a single SSID. Multiple-scan uses a
+     // different payload layout. The channel set is shared by either request.
+     if (request.type == Scan && request.length >= 20 && request.data) {
+@@ -451,8 +571,15 @@ int setRequest(ifnet_t ifp, const Request &request) {
+     IOLockLock(lock);
+     const bool enabled = online && radioOn;
+     if (enabled) {
+-        pendingScan = scan;
+-        scanPending = true;
++        if (scanType == SHENG_WIFI_SCAN_TYPE_CACHED && cacheCount) {
++            cursor = 0;
++            // The survey thread emits event 10 after the ioctl has returned.
++            if (!scanPending && !scanRunning) cachedScan = scanPending = true;
++        } else {
++            cachedScan = false;
++            pendingScan = scan;
++            scanPending = true;
++        }
+     }
+     IOLockUnlock(lock);
+     return enabled ? 0 : ENETDOWN;
+@@ -484,9 +611,8 @@ int getRequest(Request &request) {
+         return copyReply(request, data, sizeof(data));
+     }
+     case Capabilities: {
+-        uint8_t data[12]{};
+-        constexpr unsigned bits[] = {2, 3, 6, 9, 10, 14, 17, 19};
+-        for (unsigned bit : bits) data[bit / 8] |= 1u << (bit % 8);
++        uint8_t data[SHENG_WIFI_CAPS_BYTES];
++        sheng_wifi_caps_fill(data);
+         return copyReply(request, data, sizeof(data));
+     }
+     case Rssi:
+@@ -612,7 +738,15 @@ bool classExists(const char *name) {
+ int ace6t_wifi_net_start(const uint8_t mac[6], unsigned domain) {
+     lock = IOLockAlloc();
+     if (!lock) return ENOMEM;
+-    if (classExists("IO80211Interface") || classExists("IO80211Controller")) return EEXIST;
++    const char *const classesToRegister[] = {
++        "IONetworkInterface", "IO80211Interface", "IO80211Controller", "AppleWLANDriver",
++        "IO80211SkywalkInterface", "IONetworkStack", "IONetworkStackUserClient"
++    };
++    for (auto *name : classesToRegister) {
++        if (!classExists(name)) continue;
++        IOLog("Ace6t Wi-Fi: existing class %s, skipping duplicate registration\n", name);
++        return EEXIST;
++    }
+     void *classes = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+     if (!classes) return EIO;
+     ace6t_wifi_class_init();
+@@ -725,11 +859,21 @@ int ace6t_wifi_net_start(const uint8_t mac[6], unsigned domain) {
+         return EIO;
+     }
+ 
++    networkStack = OSTypeAlloc(IONetworkStack);
++    if (!networkStack || !networkStack->init()) return ENOMEM;
++    networkStack->setName("IONetworkStack");
++    networkStack->bind(registryInterface, unit);
++    if (!networkStack->attach(platform)) return EIO;
++    if (!networkStack->start(platform)) {
++        networkStack->detach(platform);
++        return EIO;
++    }
+     IOLockLock(lock);
+     online = radioOn = true;
+     IOLockUnlock(lock);
+     ifnet_set_flags(interface, IFF_UP, IFF_UP);
+     controller->registerService();
++    networkStack->registerService();
+     registryInterface->registerService();
+     __atomic_store_n(&published, unit + 1, __ATOMIC_RELAXED);
+     IOLog("Ace6t Wi-Fi: Apple80211 station published as %s\n", ifname);
+@@ -737,6 +881,7 @@ int ace6t_wifi_net_start(const uint8_t mac[6], unsigned domain) {
+ }
+ 
+ void ace6t_wifi_net_stop() {
++    __atomic_store_n(&published, 0, __ATOMIC_RELAXED);
+     if (lock) {
+         ace6t_wifi_net_link_down();
+         IOLockLock(lock);
+@@ -744,6 +889,8 @@ void ace6t_wifi_net_stop() {
+         cacheCount = cursor = 0;
+         IOLockUnlock(lock);
+     }
++    if (networkStack && networkStack->getProvider()) networkStack->terminate();
++    OSSafeReleaseNULL(networkStack);
+     if (registryInterface && registryInterface->getProvider()) registryInterface->terminate();
+     if (controller && controller->getProvider()) controller->terminate();
+     OSSafeReleaseNULL(registryInterface);
+@@ -779,11 +926,12 @@ int ace6t_wifi_net_link_up(const Ace6tWifiBss &bss, uint32_t generation) {
+     IOLockUnlock(lock);
+     IOLog("Ace6t Wi-Fi: link up generation=%u frequency=%u rssi=%d snr=%d\n",
+         generation, bss.frequency, bss.rssi, bss.snr);
+-    postAssociationEvent();
++    // Report BSD carrier state before the asynchronous 802.11 completion.
++    if (!wasLinked) postLinkEvent(interface, true);
++    postAssociationEvent(bss.bssid);
+     if (!wasLinked) {
+-        postLinkEvent(interface, true);
+         postEvent(kSsidEvent);
+-        postEvent(kBssidEvent);
++        postBssid(bss.bssid);
+         AssociationLinkEvent event{};
+         event.rssi = bss.rssi;
+         event.snr = bss.snr;
+@@ -1005,6 +1153,12 @@ bool ace6t_wifi_net_scan_request(Ace6tWifiScanRequest &request) {
+     }
+     IOLockLock(lock);
+     const bool pending = scanPending;
++    if (pending && cachedScan) {
++        cachedScan = scanPending = false;
++        IOLockUnlock(lock);
++        postEvent(kScanEvent);
++        return false;
++    }
+     if (pending) {
+         request = pendingScan;
+         scanPending = false;
+@@ -1041,7 +1195,10 @@ void ace6t_wifi_net_scan_complete(const Ace6tWifiBss *results, unsigned count, i
+     IOLockUnlock(lock);
+     __atomic_store_n(&lastScanError, status, __ATOMIC_RELAXED);
+     if (signalUpdated) postSignalEvent(signal);
+-    if (enabled) postEvent(kScanEvent);
++    if (enabled) {
++        IOLog("Ace6t Wi-Fi scan count=%u status=%d\n", count, status);
++        postEvent(kScanEvent);
++    }
+ }
+ 
+ /* BUILD123_WIFI_LOCKFREE_SNAPSHOT */
+diff --git a/Ace6tWifiProbe.cpp b/Ace6tWifiProbe.cpp
+index 121685b..cf7172b 100644
+--- a/Ace6tWifiProbe.cpp
++++ b/Ace6tWifiProbe.cpp
+@@ -451,7 +451,8 @@ struct DhcpTrace {
+                 __atomic_store_n(&nativeAck, address, __ATOMIC_RELAXED);
+             }
+         }
+-        __atomic_store_n(&nativeDhcpSeen, seen, __ATOMIC_RELEASE);
++        const uint32_t previous = __atomic_exchange_n(&nativeDhcpSeen, seen, __ATOMIC_ACQ_REL);
++        if (previous != seen) IOLog("Ace6t Wi-Fi DHCP phase=%x\n", seen);
+     }
+ };
+ 
+@@ -853,6 +854,12 @@ public:
+         creditBytes = bytes;
+     }
+     bool hasWmiCredit() const { return wmiCredits != 0; }
++    unsigned scanChannelCapacity() const {
++        // One command consumes one negotiated WMI credit. 8-byte HTC, 4-byte
++        // WMI, 16-byte channel list, 4-byte array header, 28 bytes per row.
++        const unsigned max = creditBytes < kWmiTx.maxBytes ? creditBytes : kWmiTx.maxBytes;
++        return max >= 32 ? (max - 32) / 28 : 0;
++    }
+ 
+     void sendControl(uint16_t message, uint16_t service, uint16_t flags, unsigned payloadBytes) {
+         const unsigned frameBytes = kHtcHeader + payloadBytes;
+@@ -1694,6 +1701,7 @@ int runNativeLink(HtcProbe &htc, const uint8_t *mac, const Ace6tWifiBss &bss,
+     htc.sampleTxStats(0, poll, 8);
+     int result = ace6t_wifi_net_link_up(bss, activeGeneration);
+     if (!result) {
++        IOLog("Ace6t Wi-Fi station linked generation=%u frequency=%u\n", activeGeneration, bss.frequency);
+         __atomic_store_n(&nativeLink, 1, __ATOMIC_RELEASE);
+         DhcpTrace trace;
+         HtcProbe::Frame frame;
+@@ -2682,14 +2690,18 @@ template <typename Poll>
+ int probeScan(HtcProbe &htc, unsigned endpoint, const uint8_t *mac, Poll poll, uint32_t *values) {
+     if (!scanCountry) return EINVAL;
+     constexpr auto &frequencies = kAce6tWifiChannels;
+-    constexpr unsigned count = kAce6tWifiChannelCount;
++    static_assert(kAce6tWifiChannelCount <= 32, "WPSS channel mask");
++    const unsigned capacity = htc.scanChannelCapacity();
++    const unsigned count = capacity < kAce6tWifiChannelCount ? capacity : kAce6tWifiChannelCount;
++    IOLog("Ace6t WPSS passive channels=%u capacity=%u\n", count, capacity);
++    if (count < 12) return EMSGSIZE;
+     constexpr unsigned vdev = 0, pdev = 0, requestor = 0xa000;
+     unsigned scanId = 0xa001;
+     constexpr unsigned arrayU32 = 16, arrayByte = 17, arrayStruct = 18, arrayFixed = 19;
+     constexpr uint32_t createVdev = 0x5001, deleteVdev = 0x5002, chanList = 0x3003;
+     constexpr uint32_t startScan = 0x3001, scanEvent = 0x3001, mgmtRx = 0x7001, chanInfo = 0x4002;
+     HtcProbe::Frame frame;
+-    static uint8_t command[16 + 4 + count * 28];
++    static uint8_t command[16 + 4 + kAce6tWifiChannelCount * 28];
+     memset(command, 0, sizeof(command));
+     const auto send = [&](uint32_t id, unsigned size, auto service, bool trace) {
+         if (trace) {
+@@ -2753,7 +2765,8 @@ int probeScan(HtcProbe &htc, unsigned endpoint, const uint8_t *mac, Poll poll, u
+     const uint32_t channels[] = {count, 2, pdev}; // CHANNEL_MAX_BANDWIDTH_VALID.
+     tlv.words(79, channels);
+     WmiTlvWriter channelArray{tlv.append(arrayStruct, count * 28)};
+-    for (uint32_t f : frequencies) {
++    for (unsigned index = 0; index < count; ++index) {
++        const uint32_t f = frequencies[index];
+         // Passive 20 MHz channels; no transmit power or probe requests.
+         const uint32_t channel[] = {f, f, 0, 0x221880u | (f < 3000 ? 1u : 0u), 0, 1u << 16};
+         channelArray.words(80, channel);
+@@ -2773,7 +2786,8 @@ int probeScan(HtcProbe &htc, unsigned endpoint, const uint8_t *mac, Poll poll, u
+         scan[34] = 1; // Force a single radio for this scan.
+         scan[35] = 80; // Stock dwell_time_active_2g; PASSIVE applies to every channel.
+         tlv.words(77, scan);
+-        tlv.words(arrayU32, frequencies);
++        auto *list = tlv.append(arrayU32, 4 * count);
++        for (unsigned i = 0; i < count; ++i) putLittle(list + 4 * i, frequencies[i], 4);
+         tlv.append(arrayFixed, 0); // Passive receive on all channels; filter results in the host.
+         const uint32_t anyBssid[] = {0xffffffff, 0xffff};
+         tlv.words(arrayFixed, anyBssid);
+@@ -2793,7 +2807,10 @@ int probeScan(HtcProbe &htc, unsigned endpoint, const uint8_t *mac, Poll poll, u
+             if (!trace) return;
+             values[Command] = last | ((statsReports > 255 ? 255 : statsReports) << 8) |
+                 ((reason & 0xff) << 16) | ((maxRxFrames > 255 ? 255 : maxRxFrames) << 24);
+-            values[SecureResult] = visited | (unique << 16) | ((mgmtEvents > 255 ? 255 : mgmtEvents) << 24);
++            values[SecureResult] = (visited & 0xffffu) | (unique << 16) | ((mgmtEvents > 255 ? 255 : mgmtEvents) << 24);
++            if (scanId == 0xa001 || result)
++                IOLog("Ace6t WPSS passive visited=%x permitted=%x reason=%u result=%d\n", visited,
++                    __atomic_load_n(&userJoinAllowedMask, __ATOMIC_RELAXED), reason, result);
+             publish(values, 41, result);
+         };
+         for (;;) {
+@@ -3128,6 +3145,7 @@ int probeHtc(const Ace6tIoWindow &bar, Ace6tAudioDma &dma, Poll poll, uint32_t *
+     const bool publishInterface = surveyStage >= 6 && scanCountry && (!testSsid[0] || nativeDhcp);
+     if (publishInterface) {
+         status = ace6t_wifi_net_start(mac, scanCountry);
++        IOLog("Ace6t WPSS network start=%d\n", status);
+         if (status) {
+             values[Command] = values[SecureResult] = 0;
+             publish(values, 47, status);
+@@ -3556,20 +3574,24 @@ void survey(void *, wait_result_t) {
+         status, values[WpssState], values[GlinkDescriptorBytes], values[GlinkTxBytes],
+         values[GlinkRxBytes], values[WlanRoute], values[DirectRoute]);
+     if (surveyStage >= 2 && !status && !(values[WpssState] & 2)) {
+-        if (!wait(90000, [] { return native_legacy_retired_frames >= 15; })) {
+-            publish(values, 1, ETIMEDOUT);
+-            return;
+-        }
++        // The RAM firmware is available at mount. Display retirement may lag by minutes.
++        IOLog("Ace6t WPSS start stage=%u frames=%u country=%x dhcp=%u\n",
++            surveyStage, native_legacy_retired_frames, scanCountry, unsigned(nativeDhcp));
+         const int result = bootWpss(bus, values);
+         publish(values, values[Phase], result);
+         IOLog("Ace6t WPSS boot phase=%u status=%d cmd=%x secure=%x state=%x\n", values[Phase],
+             result, values[Command], values[SecureResult], values[WpssState]);
++    } else {
++        IOLog("Ace6t WPSS skipped stage=%u smem=%d state=%x\n", surveyStage, status, values[WpssState]);
+     }
+ }
+ } // namespace
+ 
+ void ace6t_wifi_survey_start(unsigned stage) {
+-    if (__atomic_exchange_n(&started, true, __ATOMIC_RELAXED)) return;
++    if (__atomic_exchange_n(&started, true, __ATOMIC_RELAXED)) {
++        IOLog("Ace6t WPSS already started\n");
++        return;
++    }
+     surveyStage = stage;
+     if (stage >= 4) {
+         char country[4]{};
+@@ -3613,6 +3635,7 @@ void ace6t_wifi_survey_start(unsigned stage) {
+     const kern_return_t status = kernel_thread_start(survey, nullptr, &thread);
+     if (status == KERN_SUCCESS) thread_deallocate(thread);
+     else {
++        IOLog("Ace6t WPSS worker failed=%d\n", status);
+         snapshot[Status] = status;
+         __atomic_store_n(&snapshot[Magic], 0x31494657, __ATOMIC_RELEASE);
+     }
