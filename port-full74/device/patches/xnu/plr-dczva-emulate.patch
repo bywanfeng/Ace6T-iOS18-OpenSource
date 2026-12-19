@@ -1,0 +1,62 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 77e126f..b7ac8ad 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1736,12 +1736,52 @@ handle_fp_trap(arm_saved_state_t *state, uint64_t esr)
+ static int
+ handle_alignment_fault_from_user(arm_saved_state_t *state, kern_return_t *vmfr)
+ {
+-	int ret = -1;
+-
+-#pragma unused (state)
+-#pragma unused (vmfr)
++	if (!is_saved_state64(state)) {
++		return -1;
++	}
+ 
+-	return ret;
++	uint64_t pc = get_saved_state_pc(state);
++	uint32_t instr = 0;
++	if (copyin((user_addr_t)pc, &instr, sizeof(instr)) != 0) {
++		current_thread()->machine.recover_esr = 0;
++		current_thread()->machine.recover_far = 0;
++		return -1;
++	}
++
++	/* Emulate only `dc zva, Xt` (0xd50b7420 | Rt) on non-cacheable/WCOMB mappings. */
++	if ((instr & 0xffffffe0U) != 0xd50b7420U) {
++		return -1;
++	}
++	uint64_t dczid = __builtin_arm_rsr64("DCZID_EL0");
++	if ((dczid & 0x10ULL) != 0) {
++		return -1;
++	}
++	size_t block = (size_t)4U << (dczid & 0xfU);
++	if (block < 4 || block > 256) {
++		return -1;
++	}
++	unsigned rt = instr & 0x1fU;
++	/* x[] ends at x28. Keep the zeroing on the checked user mapping;
++	 * a second write through the kernel physical window would alias its cache mode. */
++	uint64_t addr = rt == 31U ? 0ULL : rt == 30U ? get_saved_state_lr(state) :
++	    rt == 29U ? get_saved_state_fp(state) : saved_state64(state)->x[rt];
++	uint64_t aligned = addr & ~((uint64_t)block - 1ULL);
++	static const uint8_t zeros[256] = {0};
++	int err = copyout(zeros, (user_addr_t)aligned, block);
++	if (err != 0) {
++		if (current_thread()->machine.recover_esr && vmfr && *vmfr == KERN_SUCCESS) {
++			*vmfr = KERN_INVALID_ADDRESS;
++		}
++		return EFAULT;
++	}
++	static uint32_t plr_dczva_logged = 0;
++	uint32_t n = __atomic_fetch_add(&plr_dczva_logged, 1, __ATOMIC_RELAXED);
++	if (n < 4) {
++		printf("PLR dczva emulate #%u pc=%#llx addr=%#llx block=%u\n",
++		    n + 1, pc, aligned, (unsigned)block);
++	}
++	add_saved_state_pc(state, 4);
++	return 0;
+ }
+ 
+ 

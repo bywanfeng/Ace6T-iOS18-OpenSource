@@ -1,0 +1,22 @@
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+index 59de14f..601af48 100644
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -2070,6 +2070,17 @@ IOUserClient::mapClientMemory64(
+ 
+ 		options = (options & ~kIOMapUserOptionsMask)
+ 		    | (mapFlags & kIOMapUserOptionsMask);
++		/* PLR110: mapClientMemory64 is nonvirtual. Keep the owned BO's
++		 * coherent CPU mapping even for clients requesting inhibited caching.
++		 * The status and diagnostic descriptors stay read-only. */
++		if (0 == strcmp(getMetaClass()->getClassName(), "AGXDeviceUserClient")) {
++			options &= ~((IOOptionBits)kIOMapCacheMask);
++			if (type == 0x53544154u || type == 0x8290u) {
++				options |= kIOMapReadOnly;
++			} else {
++				options |= kIOMapCopybackCache;
++			}
++		}
+ 		map = memory->createMappingInTask( task, atAddress, options );
+ 		memory->release();
+ 

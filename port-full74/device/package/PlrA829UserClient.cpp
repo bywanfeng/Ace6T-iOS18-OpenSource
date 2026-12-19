@@ -36,16 +36,20 @@ static int countAccelerators() {
 }
 static unsigned gUcClientsOpened;
 static unsigned gUcSubmits;
+static unsigned gUcErrors[32], gUcNotes;
+static bool logSample(unsigned n) {
+    return n <= 4 || !(n & (n - 1));
+}
 static void logClientActivity(bool isSubmit) {
     char name[17] = {};
     proc_selfname(name, sizeof(name));
     if (isSubmit) {
         const unsigned n = __atomic_add_fetch(&gUcSubmits, 1u, __ATOMIC_RELAXED);
-        if (n <= 8 || (n & 255u) == 0)
+        if (logSample(n) || (n & 4095u) == 0)
             IOLog("ACE6T_GPU submit #%u proc=%s\n", n, name);
     } else {
         const unsigned n = __atomic_add_fetch(&gUcClientsOpened, 1u, __ATOMIC_RELAXED);
-        if (n <= 16)
+        if (logSample(n))
             IOLog("ACE6T_GPU client #%u opened proc=%s\n", n, name);
     }
 }
@@ -129,13 +133,14 @@ public:
             if (a && a->structureInput && a->structureInputSize >= sizeof(header))
                 memcpy(header, a->structureInput, sizeof(header));
             if (header[0] == 0x4e544e4cu) {
-                if (header[1] == UINT32_MAX && a->structureInputSize == sizeof(header) &&
+                method = header[1];
+                if (method == UINT32_MAX && a->structureInputSize == sizeof(header) &&
                     !a->structureOutputSize) result = kIOReturnSuccess;
                 else {
                     IOExternalMethodArguments forwarded = *a;
                     forwarded.structureInput = static_cast<const uint8_t *>(a->structureInput) + sizeof(header);
                     forwarded.structureInputSize -= sizeof(header);
-                    result = call(header[1], &forwarded);
+                    result = call(method, &forwarded);
                 }
             } else if (method == 0) {
                 result = kIOReturnSuccess;
@@ -144,8 +149,12 @@ public:
         ace6t_a829_runtime_note(0, method);
         ace6t_a829_runtime_note(1, result);
         IOLockUnlock(gate);
-        if (result && result != kIOReturnTimeout)
-            IOLog("ACE6T_GPU method=%u error=%x\n", method, result);
+        if (result && result != kIOReturnTimeout) {
+            unsigned &counter = gUcErrors[method < 31 ? method : 31];
+            const unsigned n = __atomic_add_fetch(&counter, 1u, __ATOMIC_RELAXED);
+            if (logSample(n))
+                IOLog("ACE6T_GPU method=%u error=%x count=%u\n", method, result, n);
+        }
         return result;
     }
     IOReturn clientMemoryForType(UInt32 token, IOOptionBits *options, IOMemoryDescriptor **memory) override {
@@ -233,14 +242,17 @@ IOReturn AGXDeviceUserClient::call(uint32_t method, IOExternalMethodArguments *a
             ace6t_a829_runtime_error_text((q.kind & 0xffu) * NativeAdrenoNoteWords, q.words, q.count);
             return kIOReturnSuccess;
         }
-        IOLog("ACE6T_GPU client note kind=%u count=%u first=%x\n",q.kind,q.count,q.words[0]);
+        if (logSample(__atomic_add_fetch(&gUcNotes, 1u, __ATOMIC_RELAXED)))
+            IOLog("ACE6T_GPU client note kind=%u count=%u first=%x\n",q.kind,q.count,q.words[0]);
         ace6t_a829_runtime_note(4,q.kind);
         for (unsigned i=0;i<q.count && i<3;++i) ace6t_a829_runtime_note(5+i,q.words[i]);
         return kIOReturnSuccess;
     }
     case NativeAdrenoMethodQuery: {
+        // Do not advertise bit 8 (NativeAdrenoParamsClientCpuMap): Mesa Turnip
+        // reads bit 8 as NativeAdrenoParamsSubmitManifest (Method 19 wire collision).
         NativeAdrenoAbiParams r{2,39,36,
-            NativeAdrenoParamsHostImport|NativeAdrenoParamsOwnedCoherent|NativeAdrenoParamsClientCpuMap|
+            NativeAdrenoParamsHostImport|NativeAdrenoParamsOwnedCoherent|
             (statusMem ? NativeAdrenoParamsStatusPage : 0u),
             1ull<<32};
         if (!shape(0,sizeof(r))) return kIOReturnBadArgument; REPLY();
@@ -258,7 +270,7 @@ IOReturn AGXDeviceUserClient::call(uint32_t method, IOExternalMethodArguments *a
     }
     case NativeAdrenoMethodBoMap: {
         BOTH(NativeAdrenoAbiBoMap,NativeAdrenoAbiBoMapReply);
-        if (q.reserved || q.writeback > 1 || q.shareability != 3) return kIOReturnUnsupported;
+        if (q.reserved || q.writeback > 1 || (q.shareability != 2 && q.shareability != 3)) return kIOReturnUnsupported;
         IOReturn s = buffers.map(q.handle,q.iova,q.permissions);
         if (s) return s; r.iova = q.iova; REPLY();
     }
@@ -296,7 +308,6 @@ IOReturn AGXDeviceUserClient::call(uint32_t method, IOExternalMethodArguments *a
         return kIOReturnSuccess;
     }
     case NativeAdrenoMethodSubmit: {
-        logClientActivity(true);
         if (!shape(sizeof(NativeAdrenoAbiSubmit),sizeof(NativeAdrenoAbiSubmitReply)))
             return kIOReturnBadArgument;
         auto *q = static_cast<const NativeAdrenoAbiSubmit *>(a->structureInput);
@@ -319,6 +330,7 @@ IOReturn AGXDeviceUserClient::call(uint32_t method, IOExternalMethodArguments *a
         if (ibs != stackIbs) IOFree(ibs,q->buffer_count * sizeof(Ace6tA829Ib));
         if (status) { publishStatusLocked(); return status; }
         ++completed;
+        logClientActivity(true); // count accepted submissions, including a completed fence
         publishStatusLocked();
         NativeAdrenoAbiSubmitReply r{completed}; REPLY();
     }

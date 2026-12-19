@@ -1,0 +1,239 @@
+diff --git a/bsd/vfs/kpi_vfs.c b/bsd/vfs/kpi_vfs.c
+index 35659d3..eace77c 100644
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -3501,6 +3501,80 @@ struct vnop_compound_open_args {
+ };
+ #endif /* 0 */
+ 
++/*
++ * Emulate data-protection classes on unencrypted writable Data volumes (!MNT_CPROTECT)
++ * when owner-dataprotect=1 is passed. Prevents APFS apfs_is_valid_class() from rejecting
++ * open_dprotected_np(O_CREAT) (used by powerlogd/batteryintelligenced SQLite DBs) and
++ * preserves class D / caller-assigned classes in an xattr so PosterBoard's wallpaper
++ * data store validates cleanly.
++ */
++#include <pexpert/pexpert.h>
++#define NATIVE_DATAPROTECT_XATTR "com.unixnu.dataprotect-class"
++#define NATIVE_DATAPROTECT_CLASS_D 4
++
++static int
++native_dataprotect_emulated(vnode_t vp)
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		uint32_t value = 0;
++		enabled = PE_parse_boot_argn("owner-dataprotect", &value, sizeof(value)) && value == 1;
++	}
++	mount_t mp = vp != NULLVP ? vnode_mount(vp) : NULL;
++	return enabled && mp != NULL && !(vfs_flags(mp) & MNT_CPROTECT) && !vfs_isrdonly(mp) &&
++	       (vnode_isreg(vp) || vnode_isdir(vp));
++}
++
++static void
++native_dataprotect_store_xattr(vnode_t vp, uint32_t dp_class, vfs_context_t ctx)
++{
++	if (vp == NULLVP || dp_class == 0 || dp_class > 7) {
++		return;
++	}
++	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_WRITE);
++	if (uio == NULL) {
++		return;
++	}
++	uio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));
++	(void)vn_setxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, XATTR_NOSECURITY, ctx);
++	uio_free(uio);
++}
++
++static void
++native_dataprotect_getattr(vnode_t vp, struct vnode_attr *vap, vfs_context_t ctx)
++{
++	uint32_t dp_class = 0;
++	size_t size = sizeof(dp_class);
++	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
++	if (uio == NULL) {
++		return;
++	}
++	uio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));
++	if (vn_getxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, &size, XATTR_NOSECURITY, ctx) != 0 ||
++	    dp_class == 0 || dp_class > 7) {
++		dp_class = NATIVE_DATAPROTECT_CLASS_D;
++	}
++	uio_free(uio);
++	vap->va_dataprotect_class = dp_class;
++	VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++}
++
++static void
++native_dataprotect_setattr(vnode_t vp, struct vnode_attr *vap, vfs_context_t ctx)
++{
++	uint32_t dp_class = vap->va_dataprotect_class;
++	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_WRITE);
++	if (uio == NULL) {
++		return;
++	}
++	uio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));
++	if (vn_setxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, XATTR_NOSECURITY, ctx) == 0) {
++		VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++	}
++	uio_free(uio);
++}
++
+ int
+ VNOP_COMPOUND_OPEN(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, int32_t flags, int32_t fmode, uint32_t *statusp, struct vnode_attr *vap, vfs_context_t ctx)
+ {
+@@ -3510,6 +3584,7 @@ VNOP_COMPOUND_OPEN(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, int32_t fla
+ 	int want_create;
+ 	uint32_t tmp_status = 0;
+ 	struct componentname *cnp = &ndp->ni_cnd;
++	uint32_t saved_dp_class = 0;
+ 
+ 	want_create = (flags & O_CREAT);
+ 
+@@ -3536,6 +3611,11 @@ VNOP_COMPOUND_OPEN(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, int32_t fla
+ 		panic("Don't want create, but have a vap?");
+ 	}
+ 
++	if (want_create && vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {
++		saved_dp_class = vap->va_dataprotect_class;
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++	}
++
+ 	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
+ 	if (want_create) {
+ 		if (_err == 0 && *vpp) {
+@@ -3554,6 +3634,10 @@ VNOP_COMPOUND_OPEN(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, int32_t fla
+ 	}
+ 
+ 	if (did_create) {
++		if (_err == 0 && saved_dp_class != 0 && vpp != NULL && *vpp != NULLVP) {
++			native_dataprotect_store_xattr(*vpp, saved_dp_class, ctx);
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
+ #if CONFIG_APPLEDOUBLE
+ 		if (!NATIVE_XATTR(dvp)) {
+ 			/*
+@@ -3592,6 +3676,12 @@ VNOP_CREATE(vnode_t dvp, vnode_t * vpp, struct componentname * cnp, struct vnode
+ {
+ 	int _err;
+ 	struct vnop_create_args a;
++	uint32_t saved_dp_class = 0;
++
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {
++		saved_dp_class = vap->va_dataprotect_class;
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++	}
+ 
+ 	a.a_desc = &vnop_create_desc;
+ 	a.a_dvp = dvp;
+@@ -3603,6 +3693,10 @@ VNOP_CREATE(vnode_t dvp, vnode_t * vpp, struct componentname * cnp, struct vnode
+ 	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(create, vnode_t, *vpp);
++		if (saved_dp_class != 0) {
++			native_dataprotect_store_xattr(*vpp, saved_dp_class, ctx);
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
+ 	}
+ 
+ #if CONFIG_APPLEDOUBLE
+@@ -3806,6 +3900,9 @@ VNOP_GETATTR(vnode_t vp, struct vnode_attr * vap, vfs_context_t ctx)
+ 
+ 	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
+ 	DTRACE_FSINFO(getattr, vnode_t, vp);
++	if (_err == 0 && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(vp)) {
++		native_dataprotect_getattr(vp, vap, ctx);
++	}
+ 
+ 	return _err;
+ }
+@@ -3834,6 +3931,12 @@ VNOP_SETATTR(vnode_t vp, struct vnode_attr * vap, vfs_context_t ctx)
+ 	a.a_vap = vap;
+ 	a.a_context = ctx;
+ 
++	if (VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(vp)) {
++		native_dataprotect_setattr(vp, vap, ctx);
++		if (vap->va_active == 0) {
++			return 0;
++		}
++	}
+ 	_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);
+ 	DTRACE_FSINFO(setattr, vnode_t, vp);
+ 
+@@ -4993,6 +5096,12 @@ VNOP_MKDIR(struct vnode *dvp, struct vnode **vpp, struct componentname *cnp,
+ {
+ 	int _err;
+ 	struct vnop_mkdir_args a;
++	uint32_t saved_dp_class = 0;
++
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {
++		saved_dp_class = vap->va_dataprotect_class;
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++	}
+ 
+ 	a.a_desc = &vnop_mkdir_desc;
+ 	a.a_dvp = dvp;
+@@ -5004,6 +5113,10 @@ VNOP_MKDIR(struct vnode *dvp, struct vnode **vpp, struct componentname *cnp,
+ 	_err = (*dvp->v_op[vnop_mkdir_desc.vdesc_offset])(&a);
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(mkdir, vnode_t, *vpp);
++		if (saved_dp_class != 0) {
++			native_dataprotect_store_xattr(*vpp, saved_dp_class, ctx);
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
+ 	}
+ #if CONFIG_APPLEDOUBLE
+ 	if (_err == 0 && !NATIVE_XATTR(dvp)) {
+diff --git a/osfmk/arm/memory_types.h b/osfmk/arm/memory_types.h
+index c3248d4..711274c 100644
+--- a/osfmk/arm/memory_types.h
++++ b/osfmk/arm/memory_types.h
+@@ -41,7 +41,7 @@
+ #define VM_WIMG_POSTED                    (VM_MEM_COHERENT | VM_MEM_NOT_CACHEABLE | VM_MEM_GUARDED | VM_MEM_EARLY_ACK) // 0x27
+ #define VM_WIMG_WTHRU                     (VM_MEM_WRITE_THROUGH | VM_MEM_COHERENT | VM_MEM_GUARDED) // 0xb
+ #define VM_WIMG_WCOMB                     (VM_MEM_NOT_CACHEABLE | VM_MEM_COHERENT) // 0x6
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(BCM2837)
+ #define VM_WIMG_RT                        (VM_WIMG_WCOMB | VM_MEM_RT) // 0x16
+ #else
+ #define VM_WIMG_RT                        (VM_WIMG_IO | VM_MEM_RT) // 0x17
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index e91dcce..d9fa74f 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -10910,6 +10910,12 @@ pmap_batch_set_cache_attributes_internal(
+ 
+ 			pvh_unlock(pai);
+ 
++			/* Sync dirty cacheable zero-fill lines to PoC when pages leave write-back
++			 * for write-combined/non-cacheable mappings so stale lines never overwrite pixels. */
++			if (wimg_bits_new != wimg_bits_prev && wimg_bits_new != VM_WIMG_RT) {
++				pmap_sync_wimg(pn, wimg_bits_prev, wimg_bits_new);
++			}
++
+ 			page_index++;
+ 
+ #if XNU_MONITOR
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+index 497acbf..6c05c93 100644
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -1253,11 +1253,15 @@
+ 
+ #endif /* HAS_FEAT_XS */
+ 
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++/*
++ * BCM2837 (UniXNU native kernel): real-time memory is Normal non-cacheable, so user code may
++ * use unaligned SIMD stores and dc zva on real-time-mapped IOSurfaces without Device alignment faults.
++ */
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(BCM2837)
+ #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_WRITECOMB
+ #else
+ #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_DISABLE
+-#endif /* HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM */
++#endif /* HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(BCM2837) */
+ 
+ 
+ 

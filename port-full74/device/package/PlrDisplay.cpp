@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
+#include <vm/memory_types.h>
+static_assert(VM_WIMG_RT==(VM_WIMG_WCOMB|VM_MEM_RT),"22G100 PLR normal noncached RT mapping required");
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/boot.h>
 #include "PlrDisplay.hpp"
+extern "C" unsigned pmap_cache_attributes(ppnum_t);
 extern "C" void flush_dcache64(addr64_t,unsigned,int);
 namespace {
 using namespace plrdisplay;
@@ -19,6 +22,7 @@ bool console(PE_Video &v){
 }
 unsigned drawing,posted;
 }
+extern "C" volatile uint32_t native_legacy_retired_frames = 0;
 extern "C" void plr_frame_overlay(void);
 extern "C" void plr_smp_report(void);
 // A busy writer must not hide previously completed copies from the sampler.
@@ -56,12 +60,13 @@ IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t s
        canvas->getLength()!=stride*geometry.viewH)return kIOReturnBadArgument;
     unsigned idle=0;
     if(!__atomic_compare_exchange_n(&drawing,&idle,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return kIOReturnBusy;
-    // Use the same read-only CPU view as UniXNU NativeLegacyDisplay.
-    // A write-combined IOSurface is expensive to read one pixel at a time.
+    // Inherit the IOSurface memory type. A forced write-back alias of a
+    // write-combined surface can expose stale lines to the A829.
     const uint64_t start=mach_absolute_time();
-    auto *src=canvas->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
-    if(!src)src=canvas->map(kIOMapReadOnly);
-    uint64_t ready=start,finish=start;
+    auto *src=canvas->map(kIOMapAnywhere|kIOMapReadOnly);
+    uint64_t checked=start,ready=start,finish=start;
+    bool noncached=true;
+    unsigned firstWimg=0;
     unsigned mode=0;
     bool scaled=false;
     IOReturn status=kIOReturnNoMemory;
@@ -74,14 +79,22 @@ IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t s
             auto pa=canvas->getPhysicalSegment(pos,&n,kIOMemoryMapperNone);
             if(!pa || !n || n>b.bytes-pos || pa>UINT64_MAX-n ||
                (pa<v.v_baseAddr+a.bytes && v.v_baseAddr<pa+n))break;
+            // XNU on this target uses 4 KiB pages. Skip the full-frame
+            // cache operation only when *every* page is normal noncached.
+            for (auto pn=pa>>12; noncached && pn<=((pa+n-1)>>12); ++pn) {
+                const unsigned attr=pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK;
+                if (!pos && pn==(pa>>12)) firstWimg=attr;
+                noncached=attr==VM_WIMG_WCOMB || attr==VM_WIMG_RT;
+            }
             pos+=n;
         }
         mode=src->getMapOptions()&kIOMapCacheMask;
         if(pos==b.bytes && valid(b,geometry.viewW,geometry.viewH) && src->getLength()>=b.bytes){
-            // The display rotates buffers. Invalidate the previous contents
-            // before sampling this pinned source, never the panel mapping.
-            if(mode==kIOMapCopybackCache)
+            checked=mach_absolute_time();
+            if(!noncached || (mode && mode!=kIOMapWriteCombineCache && mode!=kIOMapRealTimeCache))
                 flush_dcache64((addr64_t)b.base,(unsigned)b.bytes,false);
+            else
+                __asm__ volatile("dsb sy" ::: "memory");
             ready=mach_absolute_time();
             scaled=plr_gpu_scale(allocation,a,b);
             status=(scaled || render(a,b))?kIOReturnSuccess:kIOReturnBadArgument;
@@ -93,15 +106,17 @@ IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t s
         src->release();
     }
     const unsigned frame=status==kIOReturnSuccess?__atomic_add_fetch(&posted,1u,__ATOMIC_RELEASE):0;
+    if(frame)__atomic_add_fetch(&native_legacy_retired_frames,1u,__ATOMIC_RELEASE);
     __atomic_store_n(&drawing,0u,__ATOMIC_RELEASE);
-    if(frame && (frame==1 || frame==16 || frame==64 || frame==128 || frame==512)){
-        uint64_t prep=0,copy=0,total=0;
+    if(frame && (frame==1 || frame==16 || frame==64 || frame==128 || frame==512 || !(frame&2047u))){
+        uint64_t prep=0,copy=0,total=0,sync=0;
+        absolutetime_to_nanoseconds(ready-checked,&sync);
         absolutetime_to_nanoseconds(ready-start,&prep);
         absolutetime_to_nanoseconds(finish-ready,&copy);
         absolutetime_to_nanoseconds(mach_absolute_time()-start,&total);
         if(frame==1 || frame==128)plr_smp_report();
-        IOLog("PLR copy F%u src=%x dst=%x prep_us=%llu copy_us=%llu total_us=%llu a829=%u\n",
-              frame,mode,unsigned(scan->getMapOptions()&kIOMapCacheMask),prep/1000,copy/1000,total/1000,unsigned(scaled));
+        IOLog("PLR copy F%u src=%x dst=%x prep_us=%llu copy_us=%llu total_us=%llu a829=%u wimg=%x sync_us=%llu\n",
+              frame,mode,unsigned(scan->getMapOptions()&kIOMapCacheMask),prep/1000,copy/1000,total/1000,unsigned(scaled),firstWimg,sync/1000);
     }
     return status;
 }

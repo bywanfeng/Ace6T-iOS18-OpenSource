@@ -1,0 +1,47 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index 8a0a087..91ce30d 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -122,6 +122,9 @@ static bool readTask(uintptr_t address, void *out, size_t size) {
+     size_t debugOptionsMirroringOffset;
+ };
+ static const QuartzCoreSites kQuartzCoreSites[] = {
++    // iOS 18.6.2 22G100 (iPhone15,3 / D74AP)
++    {{0xf4, 0x39, 0x6c, 0x50, 0x37, 0x79, 0x36, 0x62, 0xaf, 0xfa, 0x0d, 0x6f, 0xa3, 0xe2, 0x2f, 0xd5},
++     0x184969f74, 0x184772a7c, 0, 0x1ed7c9bd8, 0x1ed7c58f9, 0, 121, 146},
+     // iPadOS 27.0.1 24A446 (iPad17,1-4) CE33B2BA-2EBB-3B58-A04E-1953E12112AE
+     {{0xce, 0x33, 0xb2, 0xba, 0x2e, 0xbb, 0x3b, 0x58, 0xa0, 0x4e, 0x19, 0x53, 0xe1, 0x21, 0x12, 0xae},
+      0x1846dce88, 0x184461928, 0x1e7020fc0, 0x1e702116c, 0x1e701bdd9, 0x1e9021680, 128, 156},
+@@ -190,7 +193,7 @@ static bool bootArgValue(const char *prefix, char *out, size_t outCap) {
+     uint32_t word = 0;
+     if (!readTask(site, &word, sizeof word)) return 0x6E40;
+     if (word == 0xd503201f) return 0x6E42;
+-    if (word != 0x37000608) return 0x6E41;
++    if ((word & 0xfff8001fu) != 0x37000008u) return 0x6E41;
+     const vm_address_t page = site & ~(uintptr_t)(vm_page_size - 1);
+     if (vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return 0x6E51;
+     const uint32_t nop = 0xd503201f;
+@@ -411,14 +414,15 @@ static id deviceForPort(unsigned port) {
+                     setenv("MESA_LOG_FILE", log, 0);
+                 }
+         }
+-        // Turnip chooses each pass's rendering: tile memory (GMEM) or system memory, by its own rules (a pass with a memoryless
+-        // attachment or a feedback loop in tile memory, a pass of few draws in system memory, the others by the bandwidth each would
+-        // take). A pass in system memory has no tile load and store, which is what a screen-size pass that
+-        // draws on a small part of its target otherwise pays for whole. The colour order of GMEM loads and stores is the image's own
+-        // swap on the memory side (patches/mesa/turnip-gmem-memory-side-swap.patch). The RM row of the memory log counts both kinds;
+-        // tu-debug= (for instance gmem,nocb: every pass in tile memory, no concurrent binning) overrides this.
+-        // A7xx bins on BV while BR renders; Turnip retains its per-pass LRZ, query and hardware-binning checks.
+-        setenv("tu_allow_concurrent_binning", bootArgSet("tu-cb=0") ? "false" : "true", 1);
++        // A829 defaults. Keep explicit tu-debug= and tu-cb=1 experiments available.
++        setenv("TU_DEBUG", "sysmem,nocb", 0);
++        setenv("tu_allow_concurrent_binning", bootArgSet("tu-cb=1") ? "true" : "false", 1);
++        const char *process = getprogname();
++        if (process && (!strcmp(process, "PosterBoard") || !strcmp(process, "iconservicesagent"))) {
++            setenv("CI_ENABLE_METAL_GPU", "0", 1);
++            setenv("CI_ENABLE_METAL_DAG", "0", 1);
++            setenv("CI_ENABLE_FUNCTION_STITCHING", "0", 1);
++        }
+         // A740 has the sampler's built-in border constants; custom colors retain Turnip's table route.
+         setenv("tu_enable_fast_border_color_for_undefined_formats", bootArgSet("tu-fbc=0") ? "false" : "true", 1);
+         // diag=1 turns on every diagnostic of the GPU stack in this process: the frontend's frame trace, Turnip's pass stamps and

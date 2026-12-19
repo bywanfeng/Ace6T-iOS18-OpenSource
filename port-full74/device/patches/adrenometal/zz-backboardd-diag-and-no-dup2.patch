@@ -1,0 +1,33 @@
+diff --git a/a/NativeAdrenoMetalPlugin.mm b/a/NativeAdrenoMetalPlugin.mm
+index eb6395a..9cccfd0 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -774,7 +774,7 @@ static id deviceForPort(unsigned port) {
+             }, nullptr))
+                 os_log_error(OS_LOG_DEFAULT, "NativeAdrenoMetal phase1 observer failed to start");
+         }
+-        if (getenv("SHENG_DIAG")) {
++        if (getenv("SHENG_DIAG") || bootArgSet("log-gpu=1")) {
+             pthread_t telemetry;
+             pthread_create(&telemetry, &attributes, streamTelemetry, gpu);
+         }
+diff --git a/a/NativeBridgeMetalFrontend.mm b/a/NativeBridgeMetalFrontend.mm
+index b0e4293..cd01891 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6973,6 +6973,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+  if(gPhase1Sh && cache && *cache) scanCacheDirPreOpen(cache,&preCacheFiles,&preCacheBytes);
+  gMissing=missing;gInFlight=[NSMutableSet set];
+  if(cache && *cache){configureShaderDiskCache(cache);gCacheRoot=cache;}
++#if !TARGET_OS_IPHONE
+  const bool renderStderr=diagOn() && nativeIsRenderServer();
+  if(diagOn() && !gCacheRoot.empty() && (renderStderr || (getenv("NATIVE_METAL_DUMP_CB") && !strcmp(getprogname(),"iconservicesagent")))) {
+   const std::string path=gCacheRoot+"/runtime-stderr.log";
+@@ -6982,6 +6983,7 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
+    if(fd!=STDERR_FILENO){dup2(fd,STDERR_FILENO);close(fd);}
+   }
+  }
++#endif
+  gDevice=nativeIsRenderServer()?nmb_device_open_with_worker_start(loader,cache,renderWorkerStart):nmb_device_open(loader,cache);
+  if(loader){gLoaderPath=loader;strlcpy(gPhase1LoaderPath,loader,sizeof gPhase1LoaderPath);}
+  if(diagOn() && loader) {

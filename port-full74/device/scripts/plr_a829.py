@@ -392,6 +392,9 @@ extern "C" bool ace6t_a829_runtime_ready(void) {''')
     src=replace_once(src,
         '        cp_registers[0x81c] = 0;\n        __asm__ volatile("dsb sy" ::: "memory");\n    }',
         '        cp_registers[0x81c] = 0;\n        __asm__ volatile("dsb sy" ::: "memory");\n        }\n    }')
+    src=replace_once(src,
+        '    if (status || runtimeContext <= 3)\n        IOLog("ACE6T_GPU submit ctx=%u ibs=%u ts=%u status=%x lost=%u\\n",',
+        '    if (status || *lost || runtimeCosts.submits <= 3)\n        IOLog("ACE6T_GPU submit ctx=%u ibs=%u ts=%u status=%x lost=%u\\n",')
     return src
 
 def verify_agx_vtable(obj,digest):
@@ -446,6 +449,12 @@ def build_gpu(a):
     for leaf in ['Sm8750Scm.c','Sm8750Scm.h','Ace6tA829GmuDdr.cpp','Ace6tA829GpuSurvey.cpp',
                  *(x.name for x in package.glob('Ace6tA829*.h'))]:
         shutil.copyfile(package/leaf,dest/leaf)
+    # BoCpuMap returns the 32-bit handle itself. Do not hand a BO the
+    # read-only debug or STAT mapping token as the client ages.
+    bo=dest/'Ace6tA829Buffers.h'
+    bo.write_text(replace_once(bo.read_text(), '        const uint64_t id = ++serial;',
+        """        if (serial == 0x8290u - 1 || serial == 0x53544154u - 1) ++serial;
+        const uint64_t id = ++serial;"""))
     shutil.copyfile(smmu/'LICENSE',dest/'Smmu.LICENSE')
     (dest/'Board.SOURCE').write_text('https://github.com/zhangxucheng018/UniXNU-ace6t/tree/'+rev+
         '/package\nSPDX-License-Identifier: BSD-2-Clause-Patent\n')
