@@ -25,7 +25,7 @@ include_dirs = ["soc:dts"]
 [payload]
 # nuwa 22G100 and the Ace6T fileset profile keep 4 KiB mappings unhinted.
 # Only the empty 22G100 RAM template qualifies. Omit plr-same-build to exercise stock first migration.
-kernel_args = ["-v", "use_contiguous_hint=0", "cpus=8", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "armcpu-edge=1", "plr-a829=1", "pmgr=2", "plr-gop-owner=1", "plr-boot-gop=1", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-cpu-present=1", "aks=1", "plr-restart=120", "plr-same-build=1", "plr-fb-wc=1", "plr-keep-awake=1", "ace6t-battery=1"]
+kernel_args = ["-v", "use_contiguous_hint=0", "cpus=8", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "armcpu-edge=1", "plr-a829=1", "pmgr=2", "plr-gop-owner=1", "plr-boot-gop=1", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-cpu-present=1", "aks=1", "plr-restart=120", "plr-same-build=1", "plr-fb-wc=1", "plr-keep-awake=1", "ace6t-battery=1", "sched_preemption_disable_debug_mode=1"]
 
 [payload.adt]
 chip_id = "8120"

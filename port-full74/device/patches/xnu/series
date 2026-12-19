@@ -68,3 +68,5 @@ plr-smp-topology.patch
 plr-display-50.patch
 plr-edge-ep.patch
 plr-work-interval-ca-client.patch
+plr-preemption-trace.patch
+plr-union-shutdown.patch

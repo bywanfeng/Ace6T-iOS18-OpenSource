@@ -1,0 +1,17 @@
+--- a/osfmk/arm/preemption_disable.c
++++ b/osfmk/arm/preemption_disable.c
+@@ -435,6 +435,14 @@
+ 			    gross_duration, interrupt_duration,
+ 			    average_freq, average_cpi_whole, average_cpi_fractional);
+ 		}
++		{
++			static unsigned int pdt_logs;
++			if (os_atomic_inc_orig(&pdt_logs, relaxed) < 8) {
++				printf("PLR pdt cpu=%d net=%llu thresh=%llu gross=%llu int=%llu lr=%p\n",
++				    cpu_number(), net_duration, threshold,
++				    gross_duration, interrupt_duration, __builtin_return_address(0));
++			}
++		}
+ 
+ 		DTRACE_SCHED4(mach_preemption_expired, uint64_t, net_duration, uint64_t, gross_duration,
+ 		    uint64_t, average_cpi_whole, uint64_t, average_cpi_fractional);

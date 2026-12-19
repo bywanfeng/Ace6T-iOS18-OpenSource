@@ -1,0 +1,38 @@
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -4253,7 +4253,8 @@
+ 	strlcpy(mntname, mp->mnt_vfsstat.f_mntonname, MAXPATHLEN);
+ 
+ 	if (uip->u_only_non_system
+-	    && ((mp->mnt_flag & MNT_ROOTFS) || (mp->mnt_kern_flag & MNTK_SYSTEM))) { //MNTK_BACKS_ROOT
++	    && ((mp->mnt_flag & MNT_ROOTFS) || (mp->mnt_kern_flag & MNTK_SYSTEM) ||
++	    ((mp->mnt_flag & MNT_UNION) && !strcmp(mntname, "/")))) { //MNTK_BACKS_ROOT
+ 		printf("unmount(%d) %s skipped\n", uip->u_only_non_system, mntname);
+ 		mount_iterdrop(mp);     // VFS_ITERATE_CB_DROPREF
+ 	} else {
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -2966,6 +2966,23 @@
+ 	if (forcedunmount) {
+ 		lflags |= FORCECLOSE;
+ 	}
++#if CONFIG_UNION_MOUNTS
++	if ((mp->mnt_flag & MNT_UNION) && mp->mnt_vnodecovered != NULLVP &&
++	    rootvnode != NULLVP && vnode_mount(rootvnode) == mp) {
++		vnode_t restore = mp->mnt_vnodecovered;
++		vnode_getalways(restore);
++		if (vnode_ref(restore) == 0) {
++			lck_rw_lock_exclusive(&rootvnode_rw_lock);
++			vnode_t prev = rootvnode;
++			rootvnode = restore;
++			lck_rw_unlock_exclusive(&rootvnode_rw_lock);
++			vnode_put(restore);
++			vnode_rele(prev);
++		} else {
++			vnode_put(restore);
++		}
++	}
++#endif
+ 	error = vflush(mp, NULLVP, SKIPSWAP | SKIPSYSTEM  | SKIPROOT | lflags);
+ 	if ((forcedunmount == 0) && error) {
+ 		mount_lock(mp);
