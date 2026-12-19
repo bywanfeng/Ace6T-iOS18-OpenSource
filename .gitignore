@@ -7,12 +7,23 @@
 !GOAL.md
 !TECH-DEBT.md
 !env.sh
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+
+!docs/
+!docs/**
+!deps/
+!deps/**
+!tools/
+!tools/**
 
 # Active kernel / board port
 !port-full74/
 port-full74/*
 !port-full74/*.py
 !port-full74/*.patch
+!port-full74/soc/
+!port-full74/soc/**
 !port-full74/device/
 !port-full74/device/**
 port-full74/device/.cache/
@@ -21,6 +32,16 @@ port-full74/device/**/__pycache__/
 port-full74/device/**/*.pyc
 port-full74/device/**/*.o
 port-full74/device/**/*.a
+
+# Shared host build helpers and volume/ramroot sources required by port-full74
+!scripts/
+!scripts/**
+scripts/**/__pycache__/
+scripts/**/*.pyc
+!src/
+!src/**
+src/**/__pycache__/
+src/**/*.pyc
 
 # Host builder / USB / firmware-gen / review docs
 !work/
@@ -38,6 +59,12 @@ work/full74/*
 !work/full74/conf/
 !work/full74/conf/**
 work/full74/conf/*.log
+work/full74/conf/.AutoGenIdFile.txt
+work/full74/conf/.cache/
+work/full74/conf/.cache/**
+work/full74/conf/target.txt
+work/full74/conf/build_rule.txt
+work/full74/conf/tools_def.txt
 !work/full74/fw/
 work/full74/fw/*
 !work/full74/fw/*.c

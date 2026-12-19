@@ -1,0 +1,79 @@
+/dts-v1/;
+/include/ "sm8845.dtsi"
+
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    model = "OnePlus Ace 6T PLR110";
+    compatible = "qcom,alor-mtp", "qcom,alor";
+
+    // The bootloader's available RAM entry 9, also present in the live Android DT.
+    memory@8c0000000 {
+        device_type = "memory";
+        reg = <0x8 0xc0000000 0x1 0x40000000>;
+    };
+
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        timebase-frequency = <19200000>;
+        cpu@0 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0>; enable-method = "psci"; unixnu,cluster-type = "E"; };
+        cpu@100 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x100>; enable-method = "psci"; unixnu,cluster-type = "E"; };
+        cpu@200 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x200>; enable-method = "psci"; unixnu,cluster-type = "E"; };
+        cpu@300 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x300>; enable-method = "psci"; unixnu,cluster-type = "E"; };
+        cpu@400 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x400>; enable-method = "psci"; unixnu,cluster-type = "E"; };
+        cpu@500 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x500>; enable-method = "psci"; unixnu,cluster-type = "E"; };
+        cpu@10000 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x10000>; enable-method = "psci"; unixnu,cluster-type = "P"; };
+        cpu@10100 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x10100>; enable-method = "psci"; unixnu,cluster-type = "P"; };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+
+    gic: intc@17000000 {
+        compatible = "arm,gic-v3";
+        unixnu,adt-name = "intc";
+        reg = <0 0x17000000 0 0x10000>,
+              <0 0x17080000 0 0x200000>;
+        redistributor-stride = <0 0x40000>;
+        interrupt-controller;
+        #interrupt-cells = <3>;
+    };
+
+    ufshc@1d84000 {
+        compatible = "qcom,ufshc";
+        unixnu,adt-name = "ufshc";
+        reg = <0 0x01d84000 0 0x3000>;
+    };
+
+    spi@a90000 {
+        // Preserve the hardware description for the input driver. The current
+        // arm-io exporter only handles MMIO offsets, not SPI chip selects.
+        compatible = "qcom,spi-geni";
+        reg = <0 0x00a90000 0 0x4000>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        interrupt-parent = <&gic>;
+        // GIC SPI 0x340, as on the running Android device tree.
+        interrupts = <0 0x340 4>;
+        spi-max-frequency = <19000000>;
+
+        touch@0 {
+            compatible = "synaptics-tcm";
+            reg = <0>;
+            chip-name = "synaptics-s3910";
+            spi-max-frequency = <19000000>;
+            spi-mode = <0>;
+            unixnu,touch-irq-line = <55>;
+            // Android reports coordinates at 16 times the 1272x2800 panel size.
+            touch-resolution = <20352 44800>;
+        };
+    };
+};
+
+// Other hardware nodes remain scoped to peripherals already used by this port.
+
+// Offline-only PLR110 diagnostic tree. Remove the controller from the ADT source as well.
+/delete-node/ &{/ufshc@1d84000};

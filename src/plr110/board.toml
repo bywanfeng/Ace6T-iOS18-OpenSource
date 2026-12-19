@@ -1,0 +1,26 @@
+schema_version = 2
+
+[board]
+example = true
+name = "plr110"
+soc = "SM8845"
+soc_source = "sm8845"
+os_profile = "ios-18.6.2-22G100"
+description = "Ace 6T CN / 16 GB / C.11. Offline interface checks only."
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "RamBlock", "VerifiedRoot", "GopFramebuffer", "XnuPrelink"]
+
+[kernel]
+defconfig = "plr110_ios18_defconfig"
+archives = []
+config_fragments = ["arch:configs/common.config", "os:configs/ios.config"]
+# No generic XNU 12377 series, hardware patch set not yet ported.
+patch_series = ["os:patches/xnu/series"]
+
+[device_tree]
+source = "device:dts/ace6t.dts"
+include_dirs = ["soc:dts"]
+
+[payload]
+kernel_args = ["-v"]

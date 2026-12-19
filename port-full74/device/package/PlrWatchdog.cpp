@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // PLR110, D74AP 22G100. Provide a software WDT peripheral to the original
 // AppleARMWatchdogTimer. It owns IOWatchdog, the user client and timeout policy.
 // This boot-only peripheral cannot recover a stalled kernel scheduler.

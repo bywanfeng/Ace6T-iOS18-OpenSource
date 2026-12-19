@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #ifndef PLR_GPI_SERVICE_H
 #define PLR_GPI_SERVICE_H
 

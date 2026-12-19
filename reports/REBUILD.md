@@ -7,7 +7,7 @@
 [PLR110 完整构建](../port/README.md)使用 UniXNU 命令行生成独立的 arm64e 内核和 RELEASE 对照，然后执行严格的扩展预链接。旧对照保留原来的编译失败供复查。两条流程的数值请分开阅读。
 
 ```sh
-cd $PROJECT_ROOT/
+cd "${PLR_PROJECT_ROOT:-$(pwd)}"
 python3 port/build.py
 python3 port/verify.py
 python3 port/check-abi.py
@@ -18,7 +18,7 @@ python3 port/check-abi.py
 ## 1　核验存量
 
 ```sh
-cd $PROJECT_ROOT/
+cd "${PLR_PROJECT_ROOT:-$(pwd)}"
 bash scripts/check-offline.sh
 bash scripts/check-offline.sh --full
 ```
@@ -30,7 +30,7 @@ bash scripts/check-offline.sh --full
 以下操作会更新构建目录、测试日志和报告。要保留旧结果时请先另存派生目录及对应报告。脚本会使用原工作区的绝对路径，迁移位置后需重新生成编译记录。本机为 Intel Mac，使用 Command Line Tools 的 Apple Clang 17、MacPorts 的 OpenSSL 和 Zstd、Python 3.14、项目自带的虚拟环境、dtc 1.8.1 及本地 NDK 的 LLVM 工具。没有完整 iPhoneOS SDK。
 
 ```sh
-cd $PROJECT_ROOT/
+cd "${PLR_PROJECT_ROOT:-$(pwd)}"
 umask 077
 export PYTHONDONTWRITEBYTECODE=1 GIT_ALLOW_PROTOCOL=file GIT_NO_LAZY_FETCH=1
 unset PYTHONOPTIMIZE
