@@ -54,9 +54,9 @@
       "path": "work/board/pinned/RamBlock",
       "url": "https://github.com/UniXNU/RamBlock.git",
       "commit": "4be2d7eb05ef5a98126c91e0302c149140c0e3e1",
-      "required": false,
-      "stage": "reference",
-      "notes": ""
+      "required": true,
+      "stage": "build",
+      "notes": "SparseDisk.h source for the RAM volume vendor staging directory"
     },
     {
       "path": "work/board/pinned/ShengHidInput",
@@ -70,9 +70,9 @@
       "path": "work/board/pinned/ShengUfs",
       "url": "https://github.com/UniXNU/ShengUfs.git",
       "commit": "c0da442d4ff7fe8c10075dc9b9f802ec8eaf99f9",
-      "required": false,
-      "stage": "reference",
-      "notes": ""
+      "required": true,
+      "stage": "build",
+      "notes": "RootPublication.h source for the RAM volume vendor staging directory"
     },
     {
       "path": "work/board/pinned/UniXNU-ace6t",
@@ -158,9 +158,9 @@
       "path": "work/ios18/GopFramebuffer-96c1834",
       "url": "https://github.com/UniXNU/GopFramebuffer.git",
       "commit": "96c183498769aadd9af774ee71588570afb9b5e3",
-      "required": false,
-      "stage": "reference",
-      "notes": ""
+      "required": true,
+      "stage": "build",
+      "notes": "NativeGOPWire.h and NativeHalfCodes.h for the R57 Metal plugin"
     },
     {
       "path": "work/ios18/QcomDwc3-d4e96f3",
@@ -224,7 +224,7 @@
       "commit": "3a90d559b9b390a7382b094af158eec246d3623c",
       "required": true,
       "stage": "build",
-      "notes": "Referenced directly by tracked build script."
+      "notes": "22G100 Wi-Fi, QRTR, camera HAL and fuxi-logdump source (separate from nuwa-locked)"
     },
     {
       "path": "work/ios18/nuwa-locked",
@@ -416,28 +416,33 @@
       "path": "work/turnip/mesa",
       "url": "https://gitlab.freedesktop.org/mesa/mesa.git",
       "commit": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
-      "required": false,
+      "required": true,
       "stage": "turnip-stage2",
-      "present_locally": false,
-      "notes": "Mesa Turnip pinned base; apply 36 patches from port-full74/UniXNU/patches/mesa/."
+      "notes": "Requires the 36 ordered patches in the pinned UniXNU adreno-compiler-inputs.json."
     },
     {
       "path": "work/turnip/metal2vulkan",
       "url": "https://github.com/UniXNU/metal2vulkan.git",
       "commit": "87a869f7fc4b73265d4812c40d8cccb6a83c7b17",
-      "required": false,
-      "stage": "turnip-stage2",
-      "present_locally": false,
-      "notes": "Metal-to-Vulkan bridge (floor for OwnedCoherent IO-coherent BOs). Verify URL against UniXNU docs before cloning."
-    },
-    {
-      "path": "work/ios18/AdrenoMetal-bfb49d4",
-      "url": "https://github.com/UniXNU/AdrenoMetal.git",
-      "commit": "bfb49d4e7230e03898a51dea0d51c2ba79e69645",
       "required": true,
       "stage": "turnip-stage2",
-      "present_locally": true,
-      "notes": "Already pinned for Stage 1 (OriginalAcceleratorABI.h) and reused by Turnip Stage 2 Metal bundle."
+      "notes": "Clean base for the staged Metal bridge."
+    },
+    {
+      "path": "work/turnip/Adreno740",
+      "url": "https://github.com/UniXNU/Adreno740.git",
+      "commit": "18384cb4f5ed73538c05c16ee5e66b8015f39028",
+      "required": true,
+      "stage": "turnip-stage2",
+      "notes": "Turnip user ABI. Distinct from work/board/pinned/Adreno740."
+    },
+    {
+      "path": "work/turnip/AdrenoPM4",
+      "url": "https://github.com/UniXNU/AdrenoPM4.git",
+      "commit": "282606b528b2595bc4274ea7490b62b323f35a5f",
+      "required": true,
+      "stage": "turnip-stage2",
+      "notes": "PM4 helpers compiled into the R57 Metal bundle."
     }
   ]
 }

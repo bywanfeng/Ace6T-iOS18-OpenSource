@@ -28,6 +28,12 @@ documented in [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md):
 - **zhangxucheng018 / UniXNU-ace6t-ios27** (`a92ee1d81f45e6dbebe28abe8bc8429e75587d9c`) — S3910 touch driver, `Ace6tBootPrefs.c` reference, and 12-slot A829 UserClient adaptations in `port-full74/device/package/PlrA829UserClient.cpp` and `NativeAdrenoABI.h`
 - **pubglite55 / UniXNU-nuwa** (`d82fc195e22df547770e56ae16648db91c1be429`) — prelink overlay and union patch (`port-full74/device/patches/xnu/nuwa-Union.LICENSE`)
 
+## R57 source adaptations
+
+- [UniXNU-nuwa at 3a90d559](https://github.com/pubglite55/UniXNU-nuwa/tree/3a90d559b9b390a7382b094af158eec246d3623c) supplies five arm64/arm64e patches, four nuwa-prefixed XNU patches, the Wi-Fi association event, an adaptation of native-text-fixup and the two upstream AdrenoMetal patches. Its source also informs the QRTR, Wi-Fi, camera and logging adapters. See the [BSD-2-Clause-Patent notice](port-full74/device/patches/xnu/nuwa-Union.LICENSE).
+- [AdrenoMetal bfb49d4](https://github.com/UniXNU/AdrenoMetal/tree/bfb49d4e7230e03898a51dea0d51c2ba79e69645) supplies plugin context for the D74 patch. See its [MIT license](port-full74/device/patches/adrenometal/AdrenoMetal.LICENSE). The board's NativeAdrenoABI.h also carries MIT attribution.
+- The local calibration exporter uses [AudioReach graphservices fd23d3f6](https://github.com/AudioReach/audioreach-graphservices/tree/fd23d3f6eb060943ba637c819735cfc4f8d47934). Its checkout and device calibration stay outside this repository.
+
 ## Material NOT Redistributed
 
 This repository intentionally excludes and does **not** redistribute:

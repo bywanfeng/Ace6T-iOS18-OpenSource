@@ -36,9 +36,13 @@ KNOWN_URLS = {
     "work/root-src/IOStorageFamily": "https://github.com/apple-oss-distributions/IOStorageFamily.git",
 }
 
-# Explicit Stage-1 build-required checkouts verified from port-full74/inputs.json
+# Pinned inputs for the kernel, userspace and firmware build
 # and build scripts (plus work/ios18/ci and work/ios18/nuwa-locked).
 EXPLICIT_REQUIRED = {
+    "work/ios18/GopFramebuffer-96c1834": "NativeGOPWire.h and NativeHalfCodes.h for the R57 Metal plugin",
+    "work/ios18/nuwa": "22G100 Wi-Fi, QRTR, camera HAL and fuxi-logdump source (separate from nuwa-locked)",
+    "work/board/pinned/RamBlock": "SparseDisk.h source for the RAM volume vendor staging directory",
+    "work/board/pinned/ShengUfs": "RootPublication.h source for the RAM volume vendor staging directory",
     "work/ios18/ci": "UniXNU main framework pinned by port-full74/build.py & payload.py",
     "work/ios18/nuwa-locked": "prelink overlay, ShengPlatformPower, SoftwareAesProbe, legacy display generator",
     "work/ios18/AdrenoMetal-bfb49d4": "OriginalAcceleratorABI.h & NativeOfflineAccelerator.cpp (22G100)",
@@ -65,35 +69,40 @@ EXPLICIT_REQUIRED = {
     "work/xnu-build/source/corecrypto-2023": "refer:corecrypto-2023 pinned by port-full74/inputs.json",
 }
 
-# Turnip Route A Stage-2 upstream pins (not yet cloned locally on this Mac).
+# R57 always packages the Metal bundle. AdrenoMetal itself is already in EXPLICIT_REQUIRED.
 TURNIP_STAGE2 = [
     {
         "path": "work/turnip/mesa",
         "url": "https://gitlab.freedesktop.org/mesa/mesa.git",
         "commit": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
-        "required": False,
+        "required": True,
         "stage": "turnip-stage2",
-        "present_locally": False,
-        "notes": "Mesa Turnip pinned base; apply 36 patches from port-full74/UniXNU/patches/mesa/.",
+        "notes": "Requires the 36 ordered patches in the pinned UniXNU adreno-compiler-inputs.json."
     },
     {
         "path": "work/turnip/metal2vulkan",
         "url": "https://github.com/UniXNU/metal2vulkan.git",
         "commit": "87a869f7fc4b73265d4812c40d8cccb6a83c7b17",
-        "required": False,
-        "stage": "turnip-stage2",
-        "present_locally": False,
-        "notes": "Metal-to-Vulkan bridge (floor for OwnedCoherent IO-coherent BOs). Verify URL against UniXNU docs before cloning.",
-    },
-    {
-        "path": "work/ios18/AdrenoMetal-bfb49d4",
-        "url": "https://github.com/UniXNU/AdrenoMetal.git",
-        "commit": "bfb49d4e7230e03898a51dea0d51c2ba79e69645",
         "required": True,
         "stage": "turnip-stage2",
-        "present_locally": True,
-        "notes": "Already pinned for Stage 1 (OriginalAcceleratorABI.h) and reused by Turnip Stage 2 Metal bundle.",
+        "notes": "Clean base for the staged Metal bridge."
     },
+    {
+        "path": "work/turnip/Adreno740",
+        "url": "https://github.com/UniXNU/Adreno740.git",
+        "commit": "18384cb4f5ed73538c05c16ee5e66b8015f39028",
+        "required": True,
+        "stage": "turnip-stage2",
+        "notes": "Turnip user ABI. Distinct from work/board/pinned/Adreno740."
+    },
+    {
+        "path": "work/turnip/AdrenoPM4",
+        "url": "https://github.com/UniXNU/AdrenoPM4.git",
+        "commit": "282606b528b2595bc4274ea7490b62b323f35a5f",
+        "required": True,
+        "stage": "turnip-stage2",
+        "notes": "PM4 helpers compiled into the R57 Metal bundle."
+    }
 ]
 
 
@@ -116,7 +125,8 @@ def find_checkouts() -> list[Path]:
             continue
         for p in bp.rglob(".git"):
             rel = p.parent.relative_to(ROOT).as_posix()
-            if rel.startswith("port-full74/out/") or rel.startswith("work/full74/out/"):
+            if rel.startswith(("port-full74/out/", "work/full74/out/", "work/turnip/",
+                               "work/community-research/", "work/r57-scratch/")):
                 continue
             if rel.count("/") <= 4:
                 found.add(p.parent)
@@ -190,8 +200,8 @@ def main() -> int:
     group.add_argument("--check", action="store_true")
     args = ap.parse_args()
 
-    manifest = build_manifest()
     if args.write:
+        manifest = build_manifest()
         MANIFEST.parent.mkdir(parents=True, exist_ok=True)
         MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
         req_count = sum(1 for r in manifest["repositories"] if r["required"])
@@ -203,13 +213,23 @@ def main() -> int:
         return 1
     saved = json.loads(MANIFEST.read_text())
     mismatches = 0
-    for entry in saved.get("repositories", []):
+    if saved.get("turnip_stage2") != TURNIP_STAGE2:
+        print("FAIL: Turnip pins differ from the checked-in generator")
+        return 1
+    entries = saved["repositories"] + TURNIP_STAGE2
+    required = {r["path"] for r in entries if r["required"]}
+    if not EXPLICIT_REQUIRED.keys() <= required or len({r["path"] for r in entries}) != len(entries):
+        print("FAIL: missing required inputs or duplicate paths")
+        return 1
+    checked = 0
+    for entry in entries:
         p = ROOT / entry["path"]
-        if not p.is_dir():
+        if not (p / ".git").exists():
             if entry.get("required"):
                 print(f"MISSING  {entry['path']} (expected {entry['commit'][:12]})")
                 mismatches += 1
             continue
+        checked += 1
         head = git_out(p, "rev-parse", "HEAD")
         if head != entry["commit"]:
             print(f"MISMATCH {entry['path']}: local={head[:12]} manifest={entry['commit'][:12]}")
@@ -217,7 +237,7 @@ def main() -> int:
     if mismatches:
         print(f"FAIL: {mismatches} mismatch(es) or missing required checkout(s)")
         return 1
-    print(f"OK: {len(saved.get('repositories', []))} manifest entries match local checkouts")
+    print(f"OK: {checked}/{len(entries)} pinned commits match ({len(required)} required)")
     return 0
 
 

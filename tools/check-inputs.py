@@ -49,6 +49,17 @@ REQUIRED_FILES = [
     ("work/island/fileset-22G100-d74ap-symbols.json",
      "12d3133b3f9cd32a10eaae3840018919b9de05cf553647a8d4a20baf8e549e37",
      "22G100 fileset symbol map"),
+    ("packages/d74ap/ipsw/22G100/OS.raw.dmg", None, "raw APFS for R57 userspace (see check-d74-volumes.py)"),
+    ("packages/d74ap/ipsw/22G100/SystemOS.raw.dmg", None, "D74AP system cryptex"),
+    ("work/island/host/plans.c", None, "local verified root tables"),
+    ("work/island/driver/PlrVolatileInput.hpp", None, "local seed binding"),
+    ("work/island/volumes.json", None, "D74AP raw volume references"),
+    ("work/island/data.json", None, "D74AP Data reference"),
+    ("work/root-src/zstddeclib.c",
+     "652988cba1558b40363a2919fa87ec3c7871de0d0c8eb19978f273a1b1ede91b", "Zstd 1.5.7 decoder"),
+    ("work/dtc-1.8.1/dtc", None, "offline device tree compiler"),
+    ("work/fw-d74/out/DarwinBoot-PLR.c", None, "input for the firmware overlay"),
+    ("work/fw-d74/out/media.json", None, "host-side RAM media plan"),
     ("packages/d74ap/data/seed.json", None, "22G100 Data seed metadata"),
     ("packages/d74ap/data/template.json", None, "22G100 Data template manifest"),
     ("packages/d74ap/data/data.dbr", None, "22G100 packed RAM Data seed"),
@@ -60,6 +71,16 @@ REQUIRED_FILES = [
 ]
 
 REQUIRED_DIRS = [
+    ("port-full74/UniXNU/scripts", "staged CLI with board overlay"),
+    ("work/board/ramroot/host/vendor", "RAM volume headers and libraries"),
+    ("device/wifi", "WCN7750 firmware for the add-on"),
+    ("work/plr110-fw-cache/adsp", "DSP firmware"),
+    ("work/plr110-fw-cache/tfa", "PLR110 playback profile and calibration"),
+    ("work/plr110-fw-cache/bt", "ORNE firmware"),
+    ("work/mu-high74/uefi/mu", "Mu staging inputs"),
+    ("work/mu-order/uefi/mu", "Mu staging inputs"),
+    ("work/fw-link74", "firmware linker templates"),
+    ("work/plr-cable", "firmware transport templates"),
     ("work/hid-path/src", "HID routing headers (TouchRoute.hpp)"),
     ("work/payload/mtools-4.0.50", "Local mtools binaries for FAT32 image build"),
     ("work/full74/uefi/mu", "Mu UEFI workspace for macanPkg"),
@@ -95,7 +116,7 @@ def main() -> int:
     missing = 0
     mismatch = 0
 
-    print("=== Proprietary / Local Inputs (Required for R55 Build) ===")
+    print("=== Proprietary / Local Inputs (R57 selected inputs) ===")
     for rel, expected, desc in REQUIRED_FILES:
         p = ROOT / rel
         if not p.is_file():
@@ -142,7 +163,7 @@ def main() -> int:
     )
     print(f"{'OK       ' if adb else 'OPTIONAL '} adb ({adb or 'not found; only needed for device ops'})")
 
-    print("\n=== Turnip Stage-2 Tools & SDK (Optional for R55, Required for Metal Bundle) ===")
+    print("\n=== Turnip Stage-2 Tools & SDK (PATH hints only, not included in missing count) ===")
     for tool in ("meson", "ninja", "glslangValidator", "ld64.lld"):
         p = shutil.which(tool)
         print(f"{'OK       ' if p else 'MISSING  '} {tool} ({p or 'install for Turnip Stage 2'})")
