@@ -313,6 +313,7 @@ public:
         loop=IOWorkLoop::workLoop();
         if(!loop || !setProperty("HIDDefaultBehavior",true) || !setProperty("Built-In",true) ||
            !setProperty("DisplayIntegrated",true) || !setProperty("DigitizerCollectionDispatch",true) ||
+           !setProperty("PrimaryUsagePage",13ULL,32) || !setProperty("PrimaryUsage",4ULL,32) ||
            !route.open(layout,{this,send}) || !IOHIDDevice::start(parent)) return false;
         timer=IOTimerEventSource::timerEventSource(this,retryRelease);
         if(!timer || loop->addEventSource(timer)!=kIOReturnSuccess) {

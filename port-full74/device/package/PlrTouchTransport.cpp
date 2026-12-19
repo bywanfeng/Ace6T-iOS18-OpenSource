@@ -100,6 +100,11 @@ bool install_digitizer(){
         "<key>DeviceUsagePairs</key><array><dict>"
         "<key>DeviceUsagePage</key><integer>13</integer>"
         "<key>DeviceUsage</key><integer>4</integer></dict></array>"
+        "<key>IOProviderMergeProperties</key><dict>"
+        "<key>Built-In</key><true/>"
+        "<key>DisplayIntegrated</key><true/>"
+        "<key>PrimaryUsagePage</key><integer>13</integer>"
+        "<key>PrimaryUsage</key><integer>4</integer></dict>"
         "<key>HIDDefaultBehavior</key><string></string>"
         "<key>IOProbeScore</key><integer>1000</integer>"
         "</dict></array>";

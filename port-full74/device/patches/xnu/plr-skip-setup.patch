@@ -1,0 +1,113 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7439,6 +7439,98 @@
+ 	return err ? err : close_err;
+ }
+ 
++/* Disposable RAM Data only, gated by plr-skip-setup=1. Writes only missing
++ * PurpleBuddy/MC flags on the verified Data mount (dev[2]); never overwrites
++ * existing preferences, never disables watchdogs (BKNoWatchdogs omitted), and
++ * never creates activation tickets or credentials. */
++static int
++plr_write_ram_pref(proc_t p, dev_t expected, const char *path,
++    const char *xml, int length)
++{
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	int err = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++	if (!err) {
++		vnode_put(vp);
++		return EEXIST;
++	}
++	if (err != ENOENT) {
++		return err;
++	}
++	const int access = FREAD | FWRITE;
++	err = vnode_open(path, access | O_CREAT | O_EXCL, 0644,
++	    VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++	if (err) {
++		return err;
++	}
++	err = vnode_vtype(vp) == VREG ? plr_check_volume(vp, 2, expected) : EFTYPE;
++	int resid = 0;
++	if (!err) {
++		err = vn_rdwr(UIO_WRITE, vp, (caddr_t)xml, length, 0, UIO_SYSSPACE,
++		    IO_UNIT | IO_SYNC, vfs_context_ucred(ctx), &resid, p);
++		if (!err && resid) {
++			err = EIO;
++		}
++	}
++	if (!err) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_uid, 501);
++		VATTR_SET(&va, va_gid, 501);
++		VATTR_SET(&va, va_mode, 0644);
++		err = vnode_setattr(vp, &va, ctx);
++	}
++	int close_err = vnode_close(vp, access, ctx);
++	return err ? err : close_err;
++}
++
++static int
++plr_seed_skip_setup(proc_t p, dev_t expected)
++{
++	static const char purplebuddy[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
++	    "<key>SetupDone</key><true/><key>SetupFinishedAllSteps</key><true/>"
++	    "<key>SetupVersion</key><integer>11</integer>"
++	    "<key>daemonizeNeedsToRun</key><false/>"
++	    "</dict></plist>\n";
++	static const char purplebuddy_notbackedup[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
++	    "<key>ShouldRunDiagnosticsMiniBuddy</key><false/>"
++	    "<key>ShouldRunHSA2MiniBuddy</key><false/>"
++	    "<key>ShouldRunKeychainSyncMiniBuddy</key><false/>"
++	    "<key>ShouldRunMesaMiniBuddy</key><false/>"
++	    "<key>ShouldRunPaymentMiniBuddy</key><false/>"
++	    "<key>ShouldRunStandardMiniBuddy</key><false/>"
++	    "<key>SilentICDPUpgrade</key><false/>"
++	    "<key>ShouldRunSilentICDPUpgrade</key><false/>"
++	    "</dict></plist>\n";
++	static const char managedconfig[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
++	    "<key>LockdownActivationIndicatesCloudConfigurationAvailable</key><false/>"
++	    "</dict></plist>\n";
++	const struct {
++		const char *path;
++		const char *xml;
++		int length;
++	} prefs[] = {
++		{"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
++		 purplebuddy, (int)sizeof(purplebuddy) - 1},
++		{"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist",
++		 purplebuddy_notbackedup, (int)sizeof(purplebuddy_notbackedup) - 1},
++		{"/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist",
++		 managedconfig, (int)sizeof(managedconfig) - 1},
++	};
++	int err = 0;
++	for (unsigned i = 0; i < sizeof(prefs) / sizeof(prefs[0]); ++i) {
++		int rc = plr_write_ram_pref(p, expected, prefs[i].path, prefs[i].xml, prefs[i].length);
++		if (rc && rc != EEXIST) {
++			err = rc;
++			break;
++		}
++	}
++	return err;
++}
++
+ static int
+ plr_mount_group(proc_t p, user_addr_t scratch)
+ {
+@@ -7507,6 +7588,11 @@
+ 				int display_rc = plr_seed_same_build(p, dev[2], true);
+ 				printf("PLR Data display prefs rc=%d\n", display_rc);
+ 			}
++			unsigned int skip_setup = 0;
++			if (!seed_rc && PE_parse_boot_argn("plr-skip-setup", &skip_setup, sizeof(skip_setup)) && skip_setup == 1) {
++				int skip_rc = plr_seed_skip_setup(p, dev[2]);
++				printf("PLR Data skip-setup rc=%d\n", skip_rc);
++			}
+ 		}
+ 	}
+ 	vnode_put(lower);

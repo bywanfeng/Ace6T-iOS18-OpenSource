@@ -9,6 +9,8 @@
 
 extern "C" void ace6t_a829_gpu_survey(void);
 extern "C" void ace6t_a829_publish(void);
+extern "C" bool ace6t_a829_uc_publish(void);
+extern "C" void plr_cpu_display_publish_offline(void);
 extern "C" void plr_gpu_start(void);
 extern "C" void flush_dcache64(addr64_t,unsigned,int);
 
@@ -35,7 +37,15 @@ void worker(void *,wait_result_t) {
         allocateBuffer(4096,cmd,ArmSmmu4KRead,commandHandle,commandBytes) &&
         allocateBuffer(maxOutput,result,ArmSmmu4KRead|ArmSmmu4KWrite,outputHandle,outBytes);
     if(!ready)buffers.releaseAll();
-    IOLog("PLR A829 init draw=%u ready=%u\n",unsigned(published),unsigned(ready));
+    unsigned uc=0;
+    PE_parse_boot_argn("plr-a829-uc",&uc,sizeof(uc));
+    if(uc==1) {
+        const bool ucOk=ready && ace6t_a829_uc_publish();
+        if(!ucOk)plr_cpu_display_publish_offline();
+        IOLog("PLR A829 init draw=%u ready=%u uc=%u\n",unsigned(published),unsigned(ready),unsigned(ucOk));
+    } else {
+        IOLog("PLR A829 init draw=%u ready=%u\n",unsigned(published),unsigned(ready));
+    }
     __atomic_store_n(&stage,ready?Ready:Failed,__ATOMIC_RELEASE);
     thread_terminate(current_thread());
 }

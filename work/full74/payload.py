@@ -49,6 +49,10 @@ if os.environ.get('PLR_TOUCH_IMAGE')=='1':
     assert b'ACE6T_BUTTONS:' in blob
     assert b'PLR S3910 edge wrapper installed' in blob
     args.extend(['plr-spi4=1','ace6t-buttons=1'])
+if os.environ.get('PLR_A829_UC')=='1':
+    blob=kernel.read_bytes()
+    assert b'ACE6T_GPU user service published' in blob
+    args.append('plr-a829-uc=1')
 line=check_args(args)
 with tempfile.TemporaryDirectory(dir=d) as tmp:
     temp=P(tmp)

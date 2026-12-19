@@ -1,0 +1,80 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4073,6 +4073,40 @@
+ }
+ 
+ 
++/*
++ * A native GPU driver grants its own user client and set-properties access by
++ * setting NativeSandboxGrantProcess (either "*" for any process or a
++ * comma-separated list of process names). Services without that property are
++ * unaffected. Adapted from UniXNU zzw/zzwb + feb5612 wildcard support.
++ */
++extern "C" void proc_selfname(char * buf, int size);
++static bool
++native_sandbox_grant(IOService * service)
++{
++	OSString * list = service ? OSDynamicCast(OSString, service->getProperty("NativeSandboxGrantProcess")) : nullptr;
++	if (!list) {
++		return false;
++	}
++	const char * at = list->getCStringNoCopy();
++	if (at && at[0] == '*' && at[1] == 0) {
++		return true;
++	}
++	char name[17] = {};
++	proc_selfname(name, sizeof(name));
++	for (; at && *at;) {
++		size_t length = 0;
++		while (at[length] && at[length] != ',') {
++			++length;
++		}
++		if (length && 0 == strncmp(name, at, length < sizeof(name) - 1 ? length : sizeof(name) - 1)
++		    && (length >= sizeof(name) - 1 || name[length] == 0)) {
++			return true;
++		}
++		at += length + (at[length] == ',' ? 1 : 0);
++	}
++	return false;
++}
++
+ /* Routine io_registry_entry_set_properties */
+ kern_return_t
+ is_io_registry_entry_set_properties
+@@ -4107,7 +4140,8 @@
+ 			res = kIOReturnBadArgument;
+ 		}
+ #if CONFIG_MACF
+-		else if (0 != mac_iokit_check_set_properties(kauth_cred_get(),
++		else if (!(OSDynamicCast(IOService, entry) && native_sandbox_grant(OSDynamicCast(IOService, entry)))
++		    && 0 != mac_iokit_check_set_properties(kauth_cred_get(),
+ 		    registry_entry, obj)) {
+ 			res = kIOReturnNotPermitted;
+ 		}
+@@ -4374,7 +4408,7 @@
+ 		plr_watchdog_access(service, connect_type, access);
+ 	}
+ #endif
+-	if (access != 0) {
++	if (!native_sandbox_grant(service) && access != 0) {
+ 		return kIOReturnNotPermitted;
+ 	}
+ #endif
+@@ -4531,7 +4565,8 @@
+ 				res = kIOReturnNotPrivileged;
+ 			}
+ #if CONFIG_MACF
+-			else if (0 != mac_iokit_check_open(kauth_cred_get(), client, connect_type)) {
++			else if (!native_sandbox_grant(service)
++			    && 0 != mac_iokit_check_open(kauth_cred_get(), client, connect_type)) {
+ 				IOLog("IOUC %s failed MACF in process %s\n",
+ 				    client->getMetaClass()->getClassName(), creatorNameCStr);
+ 				res = kIOReturnNotPermitted;
+@@ -4539,6 +4574,7 @@
+ #endif
+ 
+ 			if ((kIOReturnSuccess == res)
++			    && !native_sandbox_grant(service)
+ 			    && gIOUCFilterCallbacks
+ 			    && gIOUCFilterCallbacks->io_filter_resolver) {
+ 				io_filter_policy_t filterPolicy;
