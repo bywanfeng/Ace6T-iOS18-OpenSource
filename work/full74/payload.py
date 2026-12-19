@@ -44,8 +44,11 @@ args.append('wdt_logging=2')
 # Keep the last desktop-only candidate intact while qualifying the same
 # handset's optional physical controller on the full boot path.
 if os.environ.get('PLR_TOUCH_IMAGE')=='1':
-    assert b'PLR SPI4 board grant=' in kernel.read_bytes()
-    args.append('plr-spi4=1')
+    blob=kernel.read_bytes()
+    assert b'PLR SPI4 board grant=' in blob
+    assert b'ACE6T_BUTTONS:' in blob
+    assert b'PLR S3910 edge wrapper installed' in blob
+    args.extend(['plr-spi4=1','ace6t-buttons=1'])
 line=check_args(args)
 with tempfile.TemporaryDirectory(dir=d) as tmp:
     temp=P(tmp)

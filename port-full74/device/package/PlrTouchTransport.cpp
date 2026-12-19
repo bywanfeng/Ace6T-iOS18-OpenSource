@@ -48,19 +48,23 @@ static long long queueNumber(OSDictionary *dict,const char *key){
     auto *n=dict?OSDynamicCast(OSNumber,dict->getObject(key)):nullptr;
     return n?static_cast<long long>(n->unsigned64BitValue()):-1LL;
 }
-static void reportTouch(IOService *hid){
+static void reportTouch(IOService *hid,unsigned rawId,uint16_t rawX,uint16_t rawY){
     plrtouch::Stats s{};
     if(!plr_touch_snapshot(hid,&s))return;
+    PlrEdgeDiag e{};
+    plr_touch_edge_diag(&e);
     auto *client=copyEventClient(hid,4);
     auto *debug=client?client->copyProperty("DebugState"):nullptr;
     auto *xml=debug?OSSerialize::withCapacity(4096):nullptr;
     OSObject *obj=xml && debug->serialize(xml)?OSUnserializeXML(xml->text()):nullptr;
     auto *state=OSDynamicCast(OSDictionary,obj);
     auto *q=state?OSDynamicCast(OSDictionary,state->getObject("EventQueue")):nullptr;
-    IOLog("PLR touch lift=%llu hid=%llu reject=%llu invalid=%llu client=%u enqueue=%lld drop=%lld type=%lld head=%lld tail=%lld\n",
+    IOLog("PLR touch lift=%llu hid=%llu reject=%llu invalid=%llu client=%u enqueue=%lld drop=%lld type=%lld head=%lld tail=%lld edge=%u/%u/%u/%u/%u/%u/%u last=%u:%d,%d,%x,%u raw=%u:%u,%u\n",
           s.lifts,s.accepted,s.rejected,s.invalid,unsigned(client!=nullptr),
           queueNumber(state,"EnqueueEventCount"),queueNumber(state,"DroppedEventCount"),
-          queueNumber(state,"LastEventType"),queueNumber(q,"head"),queueNumber(q,"tail"));
+          queueNumber(state,"LastEventType"),queueNumber(q,"head"),queueNumber(q,"tail"),
+          e.installStatus,e.copiedSlots,e.badSlot,e.dispatchCalls,e.begun,e.edgeHits,e.skipped,
+          e.lastIdx,e.lastX,e.lastY,e.lastMask,e.lastEdge,rawId,rawX,rawY);
     OSSafeReleaseNULL(obj);
     OSSafeReleaseNULL(xml);
     OSSafeReleaseNULL(debug);
@@ -96,6 +100,27 @@ bool install_digitizer(){
         "<key>DeviceUsagePairs</key><array><dict>"
         "<key>DeviceUsagePage</key><integer>13</integer>"
         "<key>DeviceUsage</key><integer>4</integer></dict></array>"
+        "<key>HIDDefaultBehavior</key><string></string>"
+        "<key>IOProbeScore</key><integer>1000</integer>"
+        "</dict></array>";
+    OSObject *obj=OSUnserializeXML(match);
+    auto *drivers=OSDynamicCast(OSArray,obj);
+    bool added=drivers && gIOCatalogue && gIOCatalogue->addDrivers(drivers,false);
+    OSSafeReleaseNULL(obj);
+    return added;
+}
+bool install_buttons(){
+    static const char match[] =
+        "<array><dict>"
+        "<key>CFBundleIdentifier</key><string>com.apple.iokit.IOHIDFamily</string>"
+        "<key>IOClass</key><string>IOHIDEventDriver</string>"
+        "<key>IOProviderClass</key><string>IOHIDInterface</string>"
+        "<key>IOParentMatch</key><dict>"
+        "<key>IOProviderClass</key><string>PlrButtonDevice</string></dict>"
+        "<key>Transport</key><string>SPMI</string>"
+        "<key>DeviceUsagePairs</key><array><dict>"
+        "<key>DeviceUsagePage</key><integer>12</integer>"
+        "<key>DeviceUsage</key><integer>1</integer></dict></array>"
         "<key>HIDDefaultBehavior</key><string></string>"
         "<key>IOProbeScore</key><integer>1000</integer>"
         "</dict></array>";
@@ -141,7 +166,35 @@ class PlrTouchTransport final: public IOService {
     unsigned stopping=0;
     geni_spi spi{};
     s3910 controller{};
+    IOService *buttonHid=nullptr;
+    bool buttonAttached=false;
     bool live(){return !__atomic_load_n(&stopping,__ATOMIC_ACQUIRE) && !isInactive();}
+    void startButtons(){
+        if(buttonHid || !live())return;
+        if(!register_hid()){IOLog("PLR buttons HID registration unavailable\n");return;}
+        bool added=install_buttons();
+        IOLog("PLR buttons HID match added=%u\n",unsigned(added));
+        auto *dev=plr_button_allocate();
+        if(!dev){IOLog("PLR buttons HID allocation failed\n");return;}
+        bool attached=dev->init() && dev->attach(this);
+        if(attached && live() && dev->start(this)){
+            buttonHid=dev;
+            buttonAttached=true;
+            IOLog("PLR buttons HID started\n");
+            return;
+        }
+        IOLog("PLR buttons HID start failed attached=%u\n",unsigned(attached));
+        if(attached)dev->detach(this);
+        dev->release();
+    }
+    void stopButtons(){
+        if(!buttonHid)return;
+        buttonHid->stop(this);
+        if(buttonAttached)buttonHid->detach(this);
+        buttonHid->release();
+        buttonHid=nullptr;
+        buttonAttached=false;
+    }
     void pump(PlrTouchBus &bus,unsigned hz,unsigned select){
         if(!spi.se.rd || !spi.se.wr || !spi.se.delay_us || !spi.wrapper.rd || !hz)return;
         if(spi.use_dma && (!plr_spi_domain_live() || spi.dma.tx_phys!=PLR_SPI_IOVA ||
@@ -179,10 +232,12 @@ class PlrTouchTransport final: public IOService {
             bool touching=false;
             unsigned idlePolls=0,reports=0;
             unsigned retry=0;
+            unsigned rawId=0;
+            uint16_t rawX=0,rawY=0;
             while(live() && plrhbp::running(bus.owner)){
-                // The event driver matches asynchronously. Never block SPI
-                // waiting on the event service or change other HID devices.
-                if(!published && !(retry++ % 64)){
+                // Attach properties and edge wrapper as soon as IOHIDEventDriver matches.
+                if(!published){
+                    ++retry;
                     published=plr_touch_publish_display(hid);
                     if(published)IOLog("PLR S3910 IOHIDEventDriver integrated\n");
                     else if(retry==513)IOLog("PLR S3910 IOHIDEventDriver pending\n");
@@ -192,7 +247,7 @@ class PlrTouchTransport final: public IOService {
                     continue;
                 }
                 if(!bus.asserted(bus.owner)){
-                    if(idlePolls && !--idlePolls)reportTouch(hid);
+                    if(idlePolls && !--idlePolls)reportTouch(hid,rawId,rawX,rawY);
                     IOSleep(4);
                     continue;
                 }
@@ -208,11 +263,18 @@ class PlrTouchTransport final: public IOService {
                     controller.ready=0;
                 }else if(rc==1){
                     const auto c=plrtouch::Contacts::unpack(frame);
-                    if(c.count && !contact)IOLog("PLR S3910 first sensor contacts=%u\n",c.count);
+                    if(c.count){
+                        rawId=c.ids[0];rawX=c.xs[0];rawY=c.ys[0];
+                        if(!contact)IOLog("PLR S3910 first sensor contacts=%u id=%u x=%u y=%u\n",
+                                          c.count,rawId,rawX,rawY);
+                    }
                     contact|=c.count!=0;
                     bool ok=ace6t_publish_physical_touch(c.count,c.xs,c.ys,c.ids);
                     if(c.count)idlePolls=0;
-                    else if(touching && ok && reports<16){idlePolls=16;++reports;}
+                    else if(touching && ok){
+                        if(reports<24 || (reports%16)==0)idlePolls=16;
+                        ++reports;
+                    }
                     touching=c.count!=0;
                 }
                 IOSleep(2);
@@ -243,6 +305,7 @@ class PlrTouchTransport final: public IOService {
         // waiting for the first successful scanout.
         unsigned busy=0;
         while(live() && !bus->nub->isInactive() && !plr_frame_progress(&busy))IOSleep(100);
+        startButtons();
         plrtouch::Layout layout{};
         unsigned clock=0,source=0;
         if(live() && !bus->nub->isInactive() && plr_console_geometry(layout) &&
@@ -253,6 +316,7 @@ class PlrTouchTransport final: public IOService {
             }else IOLog("PLR SPI4 acquire failed\n");
             bus->nub->close(this);
         } else IOLog("PLR SPI4 display or nub unavailable\n");
+        stopButtons();
         bus->owner->release();bus->nub->release();IOFreeType(bus,PlrTouchBus);
     }
     static void worker(void *arg,wait_result_t){

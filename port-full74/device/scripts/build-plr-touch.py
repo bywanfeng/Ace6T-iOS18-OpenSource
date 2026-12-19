@@ -18,7 +18,8 @@ sdk=P(output('xcrun','--sdk','macosx','--show-sdk-path'))
 kh=sdk/'System/Library/Frameworks/Kernel.framework/Headers'
 assert sha(kh/'IOKit/hid/IOHIDDevice.h')=='4d9e4c4b63a0cf875c5e7c66dc07a91540dbbe64fcd58c81ed0acd0036754554'
 a.includes += [ace,hid,spi,smmu]
-dev=a.compile(hid/'PlrTouchDevice.cpp',['-idirafter',str(kh)],late=True)
+dev=a.compile(kit/'PlrTouchDevice.cpp',['-idirafter',str(kh)],late=True)
+a.compile(kit/'PlrButtons.cpp',['-idirafter',str(kh)])
 a.compile(ace/'S3910.c')
 a.compile(spi/'GeniSpi.c')
 from plr_usblog import build_log
@@ -55,13 +56,16 @@ ref=json.loads(fixture.read_text())
 assert sha(project/'packages/d74ap/ipsw/22G100/kernelcache.decompressed')==ref['kernelcache_sha256']
 assert int(ref['collection_slide'],16)==0 and int(ref['instance_size'],16)==208
 compiled=dispatch(dev,'__ZTV14PlrTouchDevice')
+btn_compiled=dispatch(dev,'__ZTV15PlrButtonDevice')
 assert len(compiled)==len(ref['slots'])==207
+assert len(btn_compiled)==len(ref['slots'])==207
 need={n for n in output('nm','-uj',dev).splitlines() if '11IOHIDDevice' in n}
 bindings={k:int(v,16) for k,v in ref['bindings'].items() if k in need}
-for index,((sym,attr),(target,div)) in enumerate(zip(compiled,ref['slots'])):
-    assert attr==(1,0,int(div,16),1) and 'pure_virtual' not in sym
-    if sym in need:
-        assert index!=180 and bindings.setdefault(sym,int(target,16))==int(target,16)
+for table in (compiled,btn_compiled):
+    for index,((sym,attr),(target,div)) in enumerate(zip(table,ref['slots'])):
+        assert attr==(1,0,int(div,16),1) and 'pure_virtual' not in sym
+        if sym in need:
+            assert index!=180 and bindings.setdefault(sym,int(target,16))==int(target,16)
 assert set(bindings)==need and len(need)==52
 display_fixture=fixture.with_name('legacy-display-22G100-d74ap.json')
 assert sha(display_fixture)=='090f9fe8b03323c650d856f457f9cb6888a38a6f493ec47be5c4ea4f5ea8b753'
