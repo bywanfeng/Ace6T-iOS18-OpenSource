@@ -3,7 +3,7 @@
 *
 
 !.gitignore
-!README.md
+!/README.md
 !GOAL.md
 !TECH-DEBT.md
 !env.sh
@@ -12,6 +12,8 @@
 
 !docs/
 !docs/**
+# Private workstation handoff. The portable record is docs/R57-RESULTS.md.
+docs/GPT-HANDOFF-R57.md
 !deps/
 !deps/**
 !tools/
@@ -46,8 +48,39 @@ src/**/*.pyc
 # Host builder / USB / firmware-gen / review docs
 !work/
 work/*
+# Board sources used by the RAM volumes and the touch source archive.
+# Keep generated plans.c, volume metadata and test captures local.
+!work/island/
+!work/island/driver/
+!work/island/driver/PlrVolatileCore.hpp
+!work/island/driver/PlrVolatileData.hpp
+!work/island/driver/PlrVolatileData.cpp
+!work/island/driver/PlrVolumeMap.c
+!work/volume-owner/
+!work/volume-owner/PlrBootPage.inc
+!work/volume-owner/PlrMatchesBoot.inc
+!work/volume-owner/PlrReceipt.h
+!work/volume-owner/PlrReceiptCheck.hpp
+!work/volume-owner/board/
+!work/volume-owner/board/PlrBoardOwner.hpp
+!work/volume-owner/board/PlrBoardOwner.cpp
+!work/volume-owner/caller/
+!work/volume-owner/caller/PlrVolumeCaller.cpp
+!work/volume-owner/caller/PlrVolumeCheck.hpp
+!work/volume-owner/caller/PlrVolumeLease.hpp
+!work/volume-owner/caller/PlrVolumeMap.h
+!work/volume-owner/caller/PlrVolumePages.c
+!work/volume-owner/caller/PlrVolumePages.h
+!work/hid-path/
+!work/hid-path/src/
+!work/hid-path/src/PlrTouchDevice.cpp
+!work/hid-path/src/PlrTouchDevice.hpp
+!work/hid-path/src/TouchRoute.hpp
 !work/full74/
 work/full74/*
+!work/full74/evidence/
+!work/full74/evidence/watchdog-081645/
+!work/full74/evidence/watchdog-081645/provider.py
 !work/full74/*.py
 !work/full74/*.sh
 !work/full74/*.c
@@ -69,6 +102,7 @@ work/full74/conf/tools_def.txt
 work/full74/fw/*
 !work/full74/fw/*.c
 !work/full74/fw/*.h
+!work/full74/fw/PlrHandoff.hpp
 !work/full74/fw/*.inc
 !work/full74/fw/*.cpp
 !work/full74/link/
@@ -78,6 +112,7 @@ work/full74/link/*
 !work/full74/link/*.c
 !work/full74/link/*.h
 !work/full74/link/*.lds
+!work/full74/link/Stack.S
 
 # Top-level small text reports / legacy helper docs
 !reports/
