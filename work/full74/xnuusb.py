@@ -46,7 +46,9 @@ def prepare(fd):
         except OSError as exc:
             if exc.errno not in (errno.ENOTTY,errno.EINVAL,errno.ENOTSUP):raise
 
-def receive(fd,folder,stats,update,seconds=900):
+def receive(fd,folder,stats,update,seconds=None):
+    if seconds is None:
+        seconds=int(os.environ.get('PLR_XNU_SECONDS','2400'))
     limit=time.monotonic()+seconds
     view=bootlog.Serial(folder)
     raw=os.open(folder/'xnu.log',os.O_EXCL|os.O_CREAT|os.O_WRONLY|os.O_NOFOLLOW,0o600)
