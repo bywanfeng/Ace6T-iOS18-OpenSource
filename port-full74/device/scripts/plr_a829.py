@@ -35,7 +35,7 @@ def build_gpu(a):
         shutil.copyfile(smmu/leaf,dest/leaf)
     delta=package/'gpu-patches/ArmSmmu4K.patch'
     (dest/'ArmSmmu4KAliases.h').unlink(missing_ok=True)
-    sp.run(['git','apply','--include=ArmSmmu4K.c','--include=ArmSmmu4K.h','--include=ArmSmmu4KAliases.h',str(delta)],cwd=dest,check=True)
+    sp.run(['git','apply','--include=ArmSmmu4K.c','--include=ArmSmmu4K.h','--include=ArmSmmu4KAliases.h',str(delta)],cwd=dest,env={**os.environ,'GIT_CEILING_DIRECTORIES':str(dest.parent)},check=True)
     for leaf in ['Sm8750Scm.c','Sm8750Scm.h','Ace6tA829GmuDdr.cpp','Ace6tA829GpuSurvey.cpp',
                  *(x.name for x in package.glob('Ace6tA829*.h'))]:
         shutil.copyfile(package/leaf,dest/leaf)

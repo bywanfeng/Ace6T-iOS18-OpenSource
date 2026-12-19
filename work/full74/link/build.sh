@@ -29,7 +29,7 @@ src=(
  "$d"/Glue.c "$d"/Stack.S "$entry"
 )
 clang -I"$md/Include" -I"$md/Include/AArch64" --target=aarch64-unknown-windows \
-  -E -dM -x c -include Base.h /dev/null | rg '^#define (ASM_PFX|GCC_ASM_EXPORT|_ASM_TYPE|AARCH64_BTI|_+CONCATENATE)' > "$o/AsmDefs.h"
+  -E -dM -x c -include Base.h /dev/null | grep -E '^#define (ASM_PFX|GCC_ASM_EXPORT|_ASM_TYPE|AARCH64_BTI|_+CONCATENATE)' > "$o/AsmDefs.h"
 objs=()
 for f in "${src[@]}"; do
   name=$(basename "$f")

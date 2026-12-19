@@ -34,6 +34,7 @@ extern "C" {
     void sheng_software_aes_probe(void);
     void plr_cpu_display_publish(void);
     void plr_battery_probe(void);
+    void plr_smp_report(void);
 }
 extern "C" void plr_base_init() __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void plr_group_init() __asm__("__GLOBAL__sub_I_Group.cpp");
@@ -187,6 +188,7 @@ class PlrVolumeProvider final : public IOService {
             if(!calls)continue;
             if(sec==60 || sec==100)plr_time_sample(sec);
             if(sec>=120)plr_boot_progress(sec,calls);
+            if(sec==180 || sec==220 || sec==300)plr_smp_report();
             if(sec>20 && sec%20)continue;
             unsigned e=__atomic_load_n(&plr_init_error,__ATOMIC_RELAXED);
             IOLog("PLR +%us PID1 calls=%u in=%u out=%u lastErr=%u/%u CSread=%lluMiB ready=%lu\n",

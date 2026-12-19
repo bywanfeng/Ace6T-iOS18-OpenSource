@@ -23,6 +23,7 @@ constexpr uint64_t kSdaRegister = 0x0f144000;
 constexpr uint64_t kSclRegister = 0x0f145000;
 constexpr uint8_t kGaugeAddress = 0x55;
 constexpr unsigned kRefreshMs = 5000;
+constexpr unsigned kMaxBackoffMs = 60000;
 constexpr unsigned kDesignCapacityMah = 8300;
 
 // Standard word commands used by OnePlus's NFG8011B/BQ27541 driver.
@@ -144,8 +145,15 @@ class PlrBattery : public IOPMPowerSource {
     }
 
     static void timerFired(OSObject *owner, IOTimerEventSource *sender) {
-        static_cast<PlrBattery *>(owner)->refresh();
-        sender->setTimeoutMS(kRefreshMs);
+        auto *self = static_cast<PlrBattery *>(owner);
+        self->refresh();
+        unsigned delay = kRefreshMs;
+        if (self->errors) {
+            const unsigned shift = self->errors > 4 ? 4 : self->errors;
+            delay = kRefreshMs << shift;
+            if (delay > kMaxBackoffMs) delay = kMaxBackoffMs;
+        }
+        sender->setTimeoutMS(delay);
     }
 
     void close() {

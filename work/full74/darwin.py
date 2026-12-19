@@ -88,4 +88,5 @@ s=replace(s,'/nodefaultlib /timestamp:0','/nodefaultlib /base:0 /timestamp:0')
 s+='''work/uefi-dev/out/host/GenFw -e UEFI_DRIVER -o "$o/DarwinBoot.fw.efi" "$o/DarwinBoot.efi"
 cp "$o/DarwinBoot.fw.efi" work/full74/uefi/mu/Binaries/macan/DarwinBoot.fw.efi
 '''
+s=replace(s,"| rg '^#define","| grep -E '^#define")
 put(D/'link/build.sh',s)

@@ -54,15 +54,17 @@
 - **还债方案**：离线核查 D74AP 22G100 中 `knownExtensions` 来源及 LaunchServices 注册，定位缺 `containerBundleIdentifier` 的扩展包及其宿主/容器信息；**严禁**全局吞异常或填假值。
 - **验收**：首个 SpringBoard PID 稳定存活，不再在 `0x25310ba18` 抛出 `addObject:nil`。
 
-### P0-4　两颗 P 核（`cpu=6, 7`）长期 `timer=0 ipi=20`
-- **现状与证据**：
-  - R49 `xnu.log` L678–685（**已经到首帧 F1，非刚开机**）：`cpu=0..5`（E 核）`timer` 为 `669..26288`、`ipi` 为 `4588..48186`；但 **`cpu=6, 7`（P 核）均为 `timer=0, ipi=20`**。
-  - 相关位置：[ace6t.dts](port-full74/device/dts/ace6t.dts#L20-L27)、[plr-ace6t-amp.patch](port-full74/device/patches/xnu/plr-ace6t-amp.patch)、[plr-smp-topology.patch](port-full74/device/patches/xnu/plr-smp-topology.patch)、[ArmCpu.cpp](port-full74/plr-cpu/drivers/ArmCpu/ArmCpu.cpp#L753-L769)。
-  - 另：`ArmCpu.cpp` L1349 `armcpu_spi_attach()` 把**所有外部 SPI 中断硬绑死 CPU 0 (`gBootAffinity`)**；且 `PLR SMP` 日志仅在 `F1` 与 `F128` 打印（F128 未到则后续盲飞）。
-- **还债方案**：
-  1. 在 `T180/T220/T300` 增加轻量 SMP 计数器增量输出（确认 P 核是真没吃到线程还是 timer 中断本身没路由到）。
-  2. 核查 `clusterType()` 与 `__ARM_AMP__` 启用后 XNU Edge 调度器的 cluster 边矩阵及 `ml_get_cluster_number()`（Aff1/Aff2 位移）是否匹配真实 `cpu@10000`/`cpu@10100`。
-- **验收**：高负载下 8 核均可观测到合理的 `timer` / `ipi` 增量，或给出明确的调度隔离原因。
+### P0-4　两颗 P 核（`cpu=6, 7`）长期 `timer=0 ipi=20` **[R51 已修，待实机验证]**
+- **根因已确认（非 GIC/硬件/唤醒故障）**：
+  - SM8845 启用 `__ARM_AMP__=1` 后静态选中 Edge 调度器（`CONFIG_SCHED_EDGE=1`），但无 CLPC/perfcontrol 驱动调用 `sched_perfcontrol_edge_matrix_set()`。
+  - `osfmk/kern/sched_clutch.c:1382` 默认所有线程组偏好 `pset0`（E 核簇 `cpu=0..5`）。
+  - `osfmk/kern/sched_clutch.c:5231-5236` (`sched_edge_cpu_init_completed`) 将 `E -> P` 边写死为 `{.sce_migration_weight = 0, .sce_migration_allowed = 0, .sce_steal_allowed = 0}`，导致无任何 unbound 线程能迁移或被偷取到 `cpu=6, 7`。
+  - `ipi=20` 仅来自广播/TLB shootdown IPI，证明 GIC/redistributor/PPI/MPIDR 全正常。
+- **R51 已落地修复**：
+  1. 新增 [plr-edge-ep.patch](port-full74/device/patches/xnu/plr-edge-ep.patch)（`series` 第 69 项）：在 `#if defined(BCM2837)` 下打开 `E -> P` 边 `{.sce_migration_weight = 64, .sce_migration_allowed = 1, .sce_steal_allowed = 1}`。
+  2. [PlrVolumeProvider.cpp](port-full74/device/package/PlrVolumeProvider.cpp) 在 `T180/T220/T300` 调用 `plr_smp_report()`。
+- **待查**：`ArmCpu.cpp:1349` `armcpu_spi_attach()` 仍将外部 SPI 中断绑死 CPU 0；`HAS_CLUSTER` 未定义（切勿盲开）。
+- **验收**：R51 实机 `F1` 及 `T180/T220/T300` 中 `cpu=6, 7` 出现非零 `timer` 与持续增长的 `ipi`。
 
 ### P0-5　触控与电量计细节债
 - **触控**：R49 `PLR touch lift=16 hid=313 reject=0 invalid=0 client=1 enqueue=313 drop=-1 head=9840 tail=9840` 证明 S3910 → HID → UserClient 早已打通且对端在消费；`drop=-1` 只是 `DebugState` 缺键，**不要再误判成触控链路没通**。R46 未推进主因是缺 `home-button-type=2`（R47/R49 已补），R49 主因是 1.75 FPS + 息屏。
@@ -139,11 +141,14 @@
   - 先区分“必须常驻的功能补丁” vs “仅诊断用的采样补丁”；
   - 对稳定的功能模块（如 `plr-same-build` + `plr-keep-awake`、控制台 WC/2x、异常处理与 abort 记录）按模块收口，逐步将 68 个碎片补丁压缩到清晰可维护的 ~20 个主题补丁。
 
-### P2-2　疑似死脚本与过期目录
-- `port-full74/device/scripts/build-xnu-4k-baseline.sh`（零引用）
-- `port-full74/device/scripts/plr-kpi-reference.py`（零引用）
-- `work/full74/out/staged` 仍指向过期的 R42 未发版 `cdea4183fd0e9e6f`（182 MB）
-- `work/full74/` 顶层 33 个脚本中混杂了早期一次性回放/诊断工具（如 `dxe-replay.py`、`ep0_replay.py`、`wire_replay.py`、`late.py`、`usb_debug.py`）和正式主线工具（`pack.py`、`payload.py`、`serve.py`、`xnuusb.py`、`roundtrip.py`、`independent.py`、`bootresult.py`）。建议按 `host/`、`replay/`、`fw-gen/` 分目录归置（需同步改路径引用）。
+### P2-2　构建隐蔽陷阱与过期目录（已排雷）
+- **陷阱记录（2026-12-19 实测踩坑）**：
+  - `port-full74/device/scripts/build-xnu-4k-baseline.sh` 会被 UniXNU **隐式同名覆盖**上游脚本（并非死脚本，已从 Git `014ad72` 恢复）；删 `device/scripts/` 文件前必须先核对上游同名脚本。
+  - 在工程根启用 Git 后，`git apply` 在子目录会向上查找父 `.git`（已给 `build.py`、`plr_a829.py` 加 `GIT_CEILING_DIRECTORIES`）。
+  - `work/full74/link/build.sh` 原先隐式蹭用 `/Applications/ChatGPT.app/.../rg`（已在 `darwin.py` 改为标准 `grep -E`）。
+- **仍待清理**：
+  - `work/full74/out/staged` 仍指向过期的 R42 未发版 `cdea4183fd0e9e6f`（182 MB）
+  - `work/full74/` 顶层 33 个脚本中混杂了早期一次性回放/诊断工具和正式主线工具，后续可分目录归置。
 
 ### P2-3　重复与过期的文档
 - 根目录 [README.md](README.md) 仍停留在 D64AP + 旧 `port/` 阶段，直接误导新手。
@@ -151,6 +156,13 @@
 - `work/full74/README.md` 与 `GOAL.md` 把从 R1 到 R50 的所有历史流水账堆在顶部/同一页，建议拆为“当前状态一页纸”+ `docs/history/`。
 
 ---
+
+- **R51 已顺手还掉的过度防御项**：
+  - `work/full74/payload.py`：解除 `kernel_args` 顺序/白名单死断言，保留非空/无重复/依赖校验；
+  - `work/full74/pack.py`：NDK 路径接入 `PLR_CLANG_BIN`；
+  - `port-full74/device/package/PlrA829.cpp`：`checkScaled()` 从每帧校验改为每种 `input` 模式首帧校验一次（省 ~1.66 ms/帧，避免动态内容误杀 GPU 缩放）；
+  - `port-full74/device/package/PlrBattery.cpp`：连续失败时增加 5s→10s→20s→60s 指数退避，防止总线无应答阻塞 `IOWorkLoop`。
+- **当前最新离线候选 R51**：`e084826a62981de1`（SHA-256 `eb5cdb7365ed46076a123d4949a6b7917006c4254d38b80d5dc4e1c6c56f0196`，`touch-staged`，未实发）；原 R50 `82f5e9074fafcfe9` 完整保留。
 
 ## 五、推荐的还债执行顺序
 

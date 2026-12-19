@@ -12,7 +12,7 @@ def read(p):return json.loads(p.read_text())
 import zlib,sys,secrets,tempfile,hashlib,subprocess as sp,struct,uuid,re
 sys.path.insert(0,str(I))
 from unixnu import bootimg
-NDK=Path.home()/'Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin'
+NDK=Path(os.environ.get('PLR_CLANG_BIN', str(Path.home()/'Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin')))
 os.environ.update(TMPDIR=str(D/'tmp'),PYTHONDONTWRITEBYTECODE='1',PATH=str(NDK)+os.pathsep+os.environ['PATH'])
 def digest(data):return hashlib.sha256(data).hexdigest()
 def pack():

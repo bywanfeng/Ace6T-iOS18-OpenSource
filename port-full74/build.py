@@ -42,12 +42,13 @@ def prelink_overlay(repo,rev):
     dest.mkdir(exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(dest,filter='data')
-    sp.run(['git','apply','-'],cwd=dest,env=env,input=files[patch],check=True)
+    apply_env={**env,'GIT_CEILING_DIRECTORIES':str(port)}
+    sp.run(['git','apply','-'],cwd=dest,env=apply_env,input=files[patch],check=True)
     local_patch=(port/'hid-data.patch').read_bytes()
-    sp.run(['git','apply','-'],cwd=dest,env=env,input=local_patch,check=True)
+    sp.run(['git','apply','-'],cwd=dest,env=apply_env,input=local_patch,check=True)
     manifest['plr_hid_patch']=hashlib.sha256(local_patch).hexdigest()
     delta=(port/'const-pages.patch').read_bytes()
-    sp.run(['git','apply','-'],cwd=dest,env=env,input=delta,check=True)
+    sp.run(['git','apply','-'],cwd=dest,env=apply_env,input=delta,check=True)
     manifest['const_pages_sha256']=hashlib.sha256(delta).hexdigest()
     (dest/'fixtures'/Path(fixture).name).write_bytes(files[fixture])
     manifest['prelink_overlay']=dict(commit=nuwa_rev,donor='d74ap',local_abi=fixture,sha256={k:hashlib.sha256(v).hexdigest() for k,v in files.items()})
