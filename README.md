@@ -4,40 +4,56 @@
 
 > **安全边界（必读）**：严禁在未显式授权目标 BOOT ID 的情况下操作真机、刷写分区、切换槽位或擦除 `efisp`。严禁修改原机 `efisp.img` 备份。严禁在仓库中提交 IPSW、厂商固件、备份、日志、照片、密钥或账号信息。详见 [reports/SAFETY.md](reports/SAFETY.md)。
 
-## 当前状态（截至 2026-12-19）
+## 当前状态（2026-12-19）
 
-| 里程碑 | BOOT ID | 镜像 / 内核 SHA-256 | 状态 |
-|---|---|---|---|
-| **R54**（最近实机） | `501913530350224b` | `10195e91...926f70f` / `0a358de9...c8c80` | **已实机验证**：8 核、50 FPS WC 写屏、3118/3118 零拒帧、电源键息/亮屏与音量键正常、APFS 关机卸载归零（`CPU halted`）；遗留 `Halt/Restart Timed Out`、首次 Hello 触控死锁、向导转圈 |
-| **R55**（当前暂存） | `ff75e2b91b4fc9db` | `76700b57...121850` / `72b51e35...9aa2a8` | **离线构建已通过，待实机验证**（tag `r55`）：PSCI `SYSTEM_OFF` 关机、跳过向导 `plr-skip-setup=1`、首次触控 `IOProviderMergeProperties` 竞态修复、Turnip Stage 1 内核合入（`PLR_A829_UC=1` 开关） |
+[系统卷导出、核验及分段恢复](docs/D74AP-VOLUMES.md) · [R57 审计报告](docs/R57-RESULTS.md) · [检查快照](docs/R57-checks.json) · [研发记录](docs/DEVLOG.md)
 
-完整研发轮次与遗留问题见 [docs/DEVLOG.md](docs/DEVLOG.md)，GPU / Metal 路线见 [docs/TURNIP.md](docs/TURNIP.md)，历史技术债见 [TECH-DEBT.md](TECH-DEBT.md)，目标与边界见 [GOAL.md](GOAL.md)。
+| 轮次 | BOOT ID | 状态 |
+| --- | --- | --- |
+| R57 | `6e1ef5e93d214c36` | 完成离线构建和镜像核验，尚无实机日志。GPU、Wi-Fi、音频输出、图标、电池图表和传感器待验证 |
+| R56+ | `f32ca18d2e079845` | 最近实机归档。12 次 backboardd SIGBUS，间隔中位 53.807 秒。只有首次保留可定位 PC |
+| R55 | `ff75e2b91b4fc9db` | 归档证实 OS、SystemOS、Data 挂载。其 38 个传输文件与 R56+、R57 同批 |
 
-## 新克隆 / Fork 快速上手
+R57 仍缺 [基带和通话链路](docs/R57-CELLULAR.md)、[麦克风采集](docs/R57-MIC.md) 和 [物理相机流](docs/R57-CAMERA.md)。灯光默认禁写。另见 [指南针](docs/R57-MOTION.md)、[电源与设置图标](docs/R57-POWER.md)、[Turnip](docs/TURNIP.md)。
 
-仓库采用默认拒绝 `.gitignore`，**不包含** 上游大仓库、Apple IPSW、Qualcomm 固件、构建产物、日志与照片。
+## 从干净克隆审阅
 
-1. **检查宿主工具与本地专有输入**（只读，不碰手机）：
-   ```bash
-   python3 -B tools/check-inputs.py
-   ```
-2. **查看并拉取固定 commit 的上游开源依赖**（详见 [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)）：
-   ```bash
-   python3 -B tools/bootstrap-deps.py --dry-run
-   python3 -B tools/bootstrap-deps.py --apply
-   ```
-3. **补齐不可入库的专有/本机输入**（`packages/d74ap/`、`device/gpu/`、`device/live.dts`、NDK、Mu UEFI、mtools、`work/venv`），再次运行 `python3 -B tools/check-inputs.py` 直至 `missing=0 mismatch=0`。
-4. **离线构建与打包（R55 实测通过流水线，务必保留 `PLR_STAGE_ONLY=1`）**：
-   ```bash
-   source env.sh
-   PLR_STAGE_ONLY=1 PLR_PROJECT_ROOT="$PWD" bash work/full74/kernel.sh
-   PLR_STAGE_ONLY=1 PLR_TOUCH_IMAGE=1 PLR_PROJECT_ROOT="$PWD" python3 -B work/full74/payload.py
-   PLR_STAGE_ONLY=1 PLR_PROJECT_ROOT="$PWD" python3 -B work/full74/mu.py
-   PLR_STAGE_ONLY=1 PLR_PROJECT_ROOT="$PWD" bash work/full74/compile.sh
-   PLR_STAGE_ONLY=1 PLR_TOUCH_IMAGE=1 PLR_PROJECT_ROOT="$PWD" python3 -B work/full74/pack.py
-   ```
-   > 仅在离线验证完构建且获得明确实机授权后才进行真机引导；不要省略 `PLR_STAGE_ONLY=1`。
-   > 如需启用 Turnip Stage 1 用户态接口（需先完成 Stage 2 用户态 bundle），在 `payload.py` 额外传入 `PLR_A829_UC=1`。
+仅审查源码时不需要镜像、手机或 Xcode。下列检查依赖 Python 3.11+，只验证源码、记录一致性和日志回放。
+
+```sh
+python3 -B tools/tests/r57/test-source.py
+python3 -B tools/tests/r57/test-watch.py
+```
+
+## R57 构建环境
+
+仓库不含 Apple IPSW、厂商固件、系统卷、密钥和设备日志。请先读 [依赖说明](docs/DEPENDENCIES.md)。在准备完整的 macOS 工作区中，先核对上游提交及本机输入。bootstrap 的默认模式只列出计划。
+
+```sh
+python3 -B tools/bootstrap-deps.py --turnip-stage2 --dry-run
+python3 -B tools/gen-manifest.py --check
+python3 -B tools/check-inputs.py
+```
+
+下面是 R57 离线流水线，要求已准备完整的板级输入、补丁和同批媒体。仅需拿到可读 APFS 的工作区使用上面的卷指南即可。
+
+```sh
+set -e
+source env.sh
+export PLR_STAGE_ONLY=1 PLR_TOUCH_IMAGE=1 PLR_PROJECT_ROOT="$PWD"
+py=work/venv/bin/python
+scripts=port-full74/device/scripts
+"$py" -B "$scripts/build-plr-turnip.py"
+"$py" -B "$scripts/build-plr-userspace.py"
+"$py" -B "$scripts/build-plr-camera.py"
+bash work/full74/kernel.sh
+"$py" -B work/full74/payload.py
+"$py" -B work/full74/darwin.py
+"$py" -B work/full74/mu.py
+bash work/full74/compile.sh
+PLR_TOUCH_IMAGE=1 PLR_STAGE_ONLY=1 "$py" -B work/full74/pack.py
+"$py" -B tools/tests/r57/test-image.py
+```
 
 ## 目录结构
 

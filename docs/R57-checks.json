@@ -1,0 +1,328 @@
+{
+  "image": {
+    "boot": "6e1ef5e93d214c36",
+    "sha256": "76f2781d11900f717b15760a54ca40f824cf91cec6ac16158d3c2895c325c49e",
+    "image_bytes": 184717312,
+    "kernel_sha256": "df82dba0f0d65dd489cd4052c10f35378cac549abe6e4a977ab61027f26a4392",
+    "addon_sha256": "f10c7268806095bece01a00ccf708ce4d05d29c1bf4edcd71000fab58b00f0e0",
+    "fat_files": 5,
+    "addon": {
+      "files": 115,
+      "bytes": 40088296,
+      "raw": 80586875,
+      "cdhashes": 8,
+      "processes": 41,
+      "jobs": 632
+    },
+    "room": 2918824,
+    "args_len": 807,
+    "negative_test": "corruption rejected",
+    "hardware": "untested"
+  },
+  "comparison": [
+    {
+      "boot": "f32ca18d2e079845",
+      "image": "790728ad9f456f6e976f453c34b0b6f792c8576f802a66740ef62ff2a44cf1fe",
+      "static": {
+        "adt_baseband": false,
+        "commcenter_static_prediction_only": "noncellular",
+        "same_label_and_program": true,
+        "same_watchdog_service": true,
+        "cellular_only_services": [
+          "com.apple.CellularPlanDaemon.xpc",
+          "com.apple.commcenter.carrierspace.xpc"
+        ],
+        "wifid_static_selector_matches": false
+      },
+      "addon": null,
+      "hardware_acceptance": "unverified",
+      "capture": "correlated",
+      "runtime": {
+        "observations": {
+          "addon_clean_unpack": 1,
+          "logdump_stream": 0,
+          "logdump_throttle_reports": 0,
+          "gpu_scale_only_marker": 4,
+          "gpu_submit_sample": 0,
+          "backboardd_submit_sample": 0,
+          "gpu_error_lines": 66,
+          "gpu_pixel_mismatch": 0,
+          "ui_sigbus": 12,
+          "ui_abort": 1,
+          "wifid_service_missing": 1,
+          "wifi_worker": 0,
+          "wifi_published": 0,
+          "wifi_named": 0,
+          "wifi_nonempty_scan": 0,
+          "wifi_associated": 0,
+          "wifi_dhcp_ack_observed": 0,
+          "wifi_ipv4_with_dora": 0,
+          "wifi_dhcp_lease": 0,
+          "panel_command": 0,
+          "settings_asset": 0,
+          "battery_sample": 7,
+          "power_cpu_warning": 1,
+          "speaker_amp_probe": 0,
+          "speaker_hal_samples": 0,
+          "camera_service": 0,
+          "camera_factory": 0,
+          "torch_idle_read": 0,
+          "motion_sns": 0,
+          "motion_driver": 0
+        },
+        "fatal_signals": {
+          "SpringBoard sig=6": 1,
+          "backboardd sig=10": 12
+        },
+        "backboardd_intervals_s": {
+          "n": 11,
+          "minimum": 26.905,
+          "median": 53.807,
+          "maximum": 133.799
+        },
+        "backboardd_pc_samples": {
+          "0x20cf92114": 1
+        },
+        "copy_samples_us": {
+          "prep": {
+            "n": 4,
+            "minimum": 8251,
+            "median": 8950.5,
+            "maximum": 11611
+          },
+          "copy": {
+            "n": 4,
+            "minimum": 5347,
+            "median": 5408.0,
+            "maximum": 6213
+          },
+          "total": {
+            "n": 4,
+            "minimum": 14200,
+            "median": 14978.0,
+            "maximum": 18385
+          }
+        },
+        "frame_numbers": [
+          1,
+          16,
+          64,
+          512
+        ],
+        "fxlog_lines_for_target_processes": {}
+      }
+    },
+    {
+      "boot": "6e1ef5e93d214c36",
+      "image": "76f2781d11900f717b15760a54ca40f824cf91cec6ac16158d3c2895c325c49e",
+      "static": {
+        "adt_baseband": false,
+        "commcenter_static_prediction_only": "noncellular",
+        "same_label_and_program": true,
+        "same_watchdog_service": true,
+        "cellular_only_services": [
+          "com.apple.CellularPlanDaemon.xpc",
+          "com.apple.commcenter.carrierspace.xpc"
+        ],
+        "wifid_static_selector_matches": true
+      },
+      "addon": {
+        "files": 115,
+        "bytes": 40088296,
+        "raw": 80586875,
+        "cdhashes": 8,
+        "processes": 41,
+        "jobs": 632
+      },
+      "hardware_acceptance": "unverified",
+      "capture": "absent",
+      "runtime": null
+    }
+  ],
+  "cellular": {
+    "boot": "6e1ef5e93d214c36",
+    "image_sha256": "76f2781d11900f717b15760a54ca40f824cf91cec6ac16158d3c2895c325c49e",
+    "fileset_entries": 31,
+    "radio_fileset_matches": [],
+    "kernel_string_hints_only": {
+      "QcomBaseband": false,
+      "coachz_modem": false,
+      "coachz_baseband": false
+    },
+    "modem_named_fw_entries": 0,
+    "logdump_config_present": true,
+    "literal_backslash_n": false,
+    "logdump_configured": [
+      "CommCenter",
+      "MobilePhone",
+      "WirelessRadioManagerd",
+      "callservicesd",
+      "wifid"
+    ],
+    "static": {
+      "adt_baseband": false,
+      "commcenter_static_prediction_only": "noncellular",
+      "same_label_and_program": true,
+      "same_watchdog_service": true,
+      "cellular_only_services": [
+        "com.apple.CellularPlanDaemon.xpc",
+        "com.apple.commcenter.carrierspace.xpc"
+      ],
+      "wifid_static_selector_matches": true
+    },
+    "archive_logs": {},
+    "hardware_status": {
+      "sim": "unverified",
+      "star_hash_06_hash": "unverified",
+      "outgoing_voice": "unverified"
+    }
+  },
+  "power": {
+    "boot": "6e1ef5e93d214c36",
+    "image_sha256": "76f2781d11900f717b15760a54ca40f824cf91cec6ac16158d3c2895c325c49e",
+    "kernel_readback_format_present": true,
+    "logdump_configured": [
+      "powerd",
+      "PerfPowerServices",
+      "PerfPowerServicesExtended",
+      "powerlogHelperd",
+      "batteryintelligenced",
+      "powerdatad",
+      "Preferences",
+      "iconservicesagent"
+    ],
+    "powerlog_service_labels": [
+      "com.apple.PerfPowerServicesExtended"
+    ],
+    "iconservices_ci": {
+      "CI_ENABLE_METAL_GPU": "0",
+      "CI_ENABLE_FUNCTION_STITCHING": "0",
+      "CI_ENABLE_METAL_DAG": "0"
+    },
+    "donor_22G100": {
+      "settings_icon_declared": true,
+      "settings_icon_png_bytes": 18673,
+      "settings_assets_bytes": 632568,
+      "settings_in_staged_apps": false,
+      "battery_usage_ui_strings": [
+        "PowerLog.framework/PowerLog",
+        "BatteryQueryForResponderService",
+        "error querying battery data"
+      ],
+      "powerd_property_strings": [
+        "AppleRawExternalConnected",
+        "NominalChargeCapacity"
+      ]
+    },
+    "observed": null,
+    "hardware_status": {
+      "battery_chart": "unverified",
+      "settings_icon": "unverified"
+    }
+  },
+  "mic": {
+    "current": {
+      "pinned_source_markers": {
+        "hal_write_mix": true,
+        "hal_read_input": false,
+        "input_map": false,
+        "input_start_stop": false,
+        "dsp_read_done": false
+      },
+      "stage_aid0_routes": 9,
+      "stage_aid0_mic_routes": []
+    },
+    "odm": {
+      "codec": "WCD9378",
+      "backend": "CODEC_DMA-LPAIF_RXTX-TX-3",
+      "default_pcm": [
+        48000,
+        24,
+        2
+      ],
+      "default_input": "bottom",
+      "mixer": {
+        "ADC1 MUX": "CH1_AMIC1",
+        "ADC3 MUX": "CH3_AMIC4",
+        "ADC1 ChMap": "SWRM_TX1_CH1",
+        "ADC3 ChMap": "SWRM_TX3_CH1",
+        "TX SMIC MUX0": "SWR_MIC8",
+        "TX SMIC MUX1": "SWR_MIC0"
+      },
+      "keys": [
+        [
+          "a3000000",
+          "a3000004"
+        ],
+        [
+          "b1000000",
+          "b1000009"
+        ]
+      ]
+    },
+    "physical_capture": "unverified",
+    "archive": {
+      "boot": "6e1ef5e93d214c36",
+      "audio_files": 3,
+      "adsp_files": 56,
+      "logged_names": [
+        "VoiceMemos",
+        "voicememod",
+        "audiomxd"
+      ]
+    }
+  },
+  "mpss_local_build": {
+    "native_sha256": "b75efeccbd1dea925a382439fc880b3801e49d4f96afc83c4bd8fcd284eda15a",
+    "archive_sha256": "7ac5c01ffa250e78e7a9098b2c9f8bd2f259b908e94183c0e3d3bcd39f365493",
+    "named_bus_open_calls": {
+      "kSoccpHost": 19,
+      "kAdspHost": 2,
+      "kWpssHost": 13
+    },
+    "qrtr_header_sha256": "a39a88f0a17303730f3872df46801c82e95c14c8711bcd88c62daec140b9a9a9",
+    "isolated_coachz_object": {
+      "source_sha256": "f49e81794bbf46ae126cfbf3f5d4cf4992334bbcc61857c483f8d5553ab47486",
+      "imported_names": 271,
+      "not_exported": [
+        "___ubsan_handle_add_overflow_minimal",
+        "_coachz_modem_data_receiver",
+        "_coachz_modem_data_send"
+      ],
+      "absent_even_locally": [
+        "_coachz_modem_data_receiver",
+        "_coachz_modem_data_send"
+      ]
+    },
+    "memory_only_models": {
+      "glink_single_chunk_limit": 8176,
+      "qrtr_slots": 128,
+      "coachz_qmux_slots": 64,
+      "qrtr_payload_limit": 224,
+      "uim_as_33rd_service_retained": true,
+      "uim_failure_frame_checked": true
+    }
+  },
+  "capture_fingerprints": {
+    "ff75e2b91b4fc9db": {
+      "xnu.log": {
+        "bytes": 792151,
+        "sha256": "d2b163ee92ee42a641645a3ce970437b1bf5097d6774a2b0c280af203749d62c"
+      },
+      "live.log": {
+        "bytes": 1106073,
+        "sha256": "8e8ac5afc1d8b7bd909d76cdd219df412407fce8339637588686591bce38a03c"
+      }
+    },
+    "f32ca18d2e079845": {
+      "xnu.log": {
+        "bytes": 397642,
+        "sha256": "a4be2585b22940f1c5803a4b58b8c5d71ce53e765cd8801752175de41727f6e5"
+      },
+      "live.log": {
+        "bytes": 523322,
+        "sha256": "49bdb0f4589de0e8d3f8d1b3441b4420d1df2423ec0c2ff3b29b9c601e9f8212"
+      }
+    }
+  }
+}

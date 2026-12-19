@@ -2,9 +2,18 @@
 
 本文按轮次记录 PLR110 引导 **D74AP iOS 18.6.2 (`22G100`)** 的关键改动、BOOT ID、校验哈希与实机结果。严格区分**实机验证**与**离线暂存**。
 
-## R51–R55（当前主线）
+## R56+ 和 R57
 
-### R55 — 关机 PSCI OFF、跳过向导、首次触控竞态与 Turnip Stage 1（离线暂存，**未实机测试**）
+| 轮次 | BOOT ID | 证据 |
+| --- | --- | --- |
+| R56+ | `f32ca18d2e079845` | 实机归档，12 次 backboardd SIGBUS，间隔中位 53.807 秒，另有一次 SpringBoard SIGABRT |
+| R57 | `6e1ef5e93d214c36` | 已离线集成和反向验包，尚无实机结果 |
+
+R56+ 与 R57 的对比和主包摘要见 [审计报告](R57-RESULTS.md) 及 [机器可读快照](R57-checks.json)。两份 D74AP 系统卷及 38 个传输文件的来源见 [卷指南](D74AP-VOLUMES.md)。R57 暴露了蜂窝传输、真实相机帧和录音输入的缺口。
+
+## R51–R55（历史记录）
+
+### R55 — 关机 PSCI OFF、跳过向导、首次触控竞态与 Turnip Stage 1（发布标签时仅暂存，后续有实机记录）
 - **Commit / Tag**: `06321f2` / `r55`
 - **BOOT ID (`touch-staged`)**: `ff75e2b91b4fc9db`（`pending` 仍指向 R54 `501913530350224b`）
 - **`boot.img` SHA-256**: `76700b57724c228e22fb1aef07c9e9810caf3c93b591922d91b0a27065121850`（184,717,312 B）
@@ -15,7 +24,8 @@
   - `port-full74/device/patches/xnu/plr-skip-setup.patch` + `board.toml`（`plr-skip-setup=1`）：仅在已验证 RAM Data 卷以 `O_CREAT|O_EXCL` 写入 `purplebuddy` / `purplebuddy.notbackedup` / `managedconfiguration.notbackedup`（未设 `BKNoWatchdogs`，未伪造激活票据）。
   - `port-full74/device/package/PlrTouchDevice.cpp` & `PlrTouchTransport.cpp`：在 `IOHIDEventDriver` 匹配前注入 `Built-In` / `DisplayIntegrated` / `PrimaryUsagePage=13` / `PrimaryUsage=4`（`IOProviderMergeProperties`），修复 R54 日志 `707-709` 竞态。
   - Turnip Route A Stage 1 合入（`plr-native-sandbox-grant.patch`、`NativeAdrenoABI.h`、`Ace6tA829Runtime.h`、`PlrA829UserClient.cpp`、`plr_a829.py` 12 槽常驻 GMU 上下文、`PlrCpuDisplay.cpp`、`PlrA829.cpp`、`payload.py` `PLR_A829_UC=1` 开关）。
-- **离线验证**: `kernel.sh` 全绿；`AGXAccelerator` 168 槽 vtable（`0xfffffff007d8f880`）与 22G100 PAC discriminator 校验通过；`payload.py` / `mu.py` / `compile.sh` / `pack.py` 全绿。**待实机测试批准。**
+- **离线验证**: `kernel.sh` 全绿；`AGXAccelerator` 168 槽 vtable（`0xfffffff007d8f880`）与 22G100 PAC discriminator 校验通过；`payload.py` / `mu.py` / `compile.sh` / `pack.py` 全绿。
+- 归档复核时，R55 的真实提交回执、镜像哈希、内核哈希和采集长度一致。第 219、261、275 和 276 行记录根卷、SystemOS、Data 和共享缓存。该证据仅用于确认当次挂载。
 
 ### R54 — 抢占超时降级追踪与 Union 关机卸载修复（已实机验证）
 - **Commit / Tag**: `7edf1c7` / `r54`
