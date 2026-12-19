@@ -1,0 +1,443 @@
+{
+  "schema": 1,
+  "description": "Pinned upstream git checkouts for Ace6T-iOS18 (PLR110 / D74AP 22G100). Never vendor large trees into git.",
+  "repositories": [
+    {
+      "path": "work/board/pinned/Adreno740",
+      "url": "https://github.com/UniXNU/Adreno740.git",
+      "commit": "6fa7bae2a5b3b523e790eb3e0348af4d98969e4d",
+      "required": true,
+      "stage": "build",
+      "notes": "Referenced directly by tracked build script."
+    },
+    {
+      "path": "work/board/pinned/AdrenoMetal",
+      "url": "https://github.com/UniXNU/AdrenoMetal.git",
+      "commit": "da7aedd827dfdb581eac041615c45cc1cd5e71db",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/board/pinned/ArmCpu",
+      "url": "https://github.com/UniXNU/ArmCpu.git",
+      "commit": "ca5f76394a928e8055afa69af9ae5d183b77bda9",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/board/pinned/ArmSmmu4K",
+      "url": "https://github.com/UniXNU/ArmSmmu4K.git",
+      "commit": "83969cd874503e65997ff7639f7dcf3d0a92cd17",
+      "required": true,
+      "stage": "build",
+      "notes": "SMMU 4 KiB page-table builder"
+    },
+    {
+      "path": "work/board/pinned/DarwinBoot",
+      "url": "https://github.com/UniXNU/DarwinBoot.git",
+      "commit": "98f528dd3c367c22de8635254494b52a0d67e343",
+      "required": true,
+      "stage": "build",
+      "notes": "EFI loader commit pinned by loader.json"
+    },
+    {
+      "path": "work/board/pinned/GopFramebuffer",
+      "url": "https://github.com/UniXNU/GopFramebuffer.git",
+      "commit": "e47c1b8de169cd2bd0b885c7d85e433010e3cdf2",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/board/pinned/RamBlock",
+      "url": "https://github.com/UniXNU/RamBlock.git",
+      "commit": "4be2d7eb05ef5a98126c91e0302c149140c0e3e1",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/board/pinned/ShengHidInput",
+      "url": "https://github.com/UniXNU/ShengHidInput.git",
+      "commit": "114061452959a547aaa08f9ca5aa54033394ca2f",
+      "required": true,
+      "stage": "build",
+      "notes": "HID digitizer report descriptor"
+    },
+    {
+      "path": "work/board/pinned/ShengUfs",
+      "url": "https://github.com/UniXNU/ShengUfs.git",
+      "commit": "c0da442d4ff7fe8c10075dc9b9f802ec8eaf99f9",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/board/pinned/UniXNU-ace6t",
+      "url": "https://github.com/zhangxucheng018/UniXNU-ace6t.git",
+      "commit": "f40f949963b5e7e9f4622ce301a36cda573add6f",
+      "required": true,
+      "stage": "build",
+      "notes": "A829 GMU/SMMU backend & ArmCpu IPI patch source"
+    },
+    {
+      "path": "work/board/pinned/UniXNU-ace6t-ios27",
+      "url": "https://github.com/zhangxucheng018/UniXNU-ace6t-ios27.git",
+      "commit": "a92ee1d81f45e6dbebe28abe8bc8429e75587d9c",
+      "required": true,
+      "stage": "build",
+      "notes": "S3910 touch driver & reference for 12-slot A829 UserClient"
+    },
+    {
+      "path": "work/board/pinned/VirtioMmioBlock",
+      "url": "https://github.com/UniXNU/VirtioMmioBlock.git",
+      "commit": "4e1013eb8c45077b57f8d38d61b389fe899ea1c3",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/board/pinned/XnuPrelink",
+      "url": "https://github.com/UniXNU/XnuPrelink.git",
+      "commit": "8f4f3866545727e2dc3d2c8cb60f8a87a9539c12",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/board/ramroot/VerifiedRoot",
+      "url": "https://github.com/UniXNU/VerifiedRoot.git",
+      "commit": "974f043d0c71ba2e60331483a41c6c6d35274ee3",
+      "required": true,
+      "stage": "build",
+      "notes": "kit:VerifiedRoot pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/full74/vendor/qualcomm/extra",
+      "url": "https://github.com/qualcomm/edk2-qualcomm-extra.git",
+      "commit": "dc47a55a6f84f6c3b94356c5a44bc248ff9c0174",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/AdrenoMetal-bfb49d4",
+      "url": "https://github.com/UniXNU/AdrenoMetal.git",
+      "commit": "bfb49d4e7230e03898a51dea0d51c2ba79e69645",
+      "required": true,
+      "stage": "build",
+      "notes": "OriginalAcceleratorABI.h & NativeOfflineAccelerator.cpp (22G100)"
+    },
+    {
+      "path": "work/ios18/AppleKeyStoreState-309cf58",
+      "url": "https://github.com/UniXNU/AppleKeyStoreState.git",
+      "commit": "309cf58559f4671cc8541c9375440801a698c671",
+      "required": true,
+      "stage": "build",
+      "notes": "driver:AppleKeyStoreState pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/ios18/Ath12kWifi-61c3fac",
+      "url": "https://github.com/UniXNU/Ath12kWifi.git",
+      "commit": "61c3fac122ccfdc54c4adc70eae93c545918928c",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/GopFramebuffer-2bb3503",
+      "url": "https://github.com/UniXNU/GopFramebuffer.git",
+      "commit": "2bb3503f0d6206a14011abe5104448e82700f19d",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/GopFramebuffer-96c1834",
+      "url": "https://github.com/UniXNU/GopFramebuffer.git",
+      "commit": "96c183498769aadd9af774ee71588570afb9b5e3",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/QcomDwc3-d4e96f3",
+      "url": "https://github.com/UniXNU/QcomDwc3.git",
+      "commit": "d4e96f322ed9cbf32845d08db6da24e09bb77ca8",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/RamBlock-00a6e5d",
+      "url": "https://github.com/UniXNU/RamBlock.git",
+      "commit": "00a6e5dd6bb1709e817e13daec7986308cfb6d0f",
+      "required": true,
+      "stage": "build",
+      "notes": "Referenced directly by tracked build script."
+    },
+    {
+      "path": "work/ios18/ShengUfs-9d527ae",
+      "url": "https://github.com/UniXNU/ShengUfs.git",
+      "commit": "9d527ae1a8d36a7ff210f9f4c9b429549c34c991",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/SoftwareAES-e060206",
+      "url": "https://github.com/UniXNU/SoftwareAES.git",
+      "commit": "e060206f9128b40569edf12b46991828fa4633d3",
+      "required": true,
+      "stage": "build",
+      "notes": "driver:SoftwareAES pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/ios18/XnuPrelink-34c8064",
+      "url": "https://github.com/UniXNU/XnuPrelink.git",
+      "commit": "34c80648e10bb08c13c44502e165fab37342049f",
+      "required": true,
+      "stage": "build",
+      "notes": "kit:XnuPrelink pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/ios18/XnuPrelink-cece654",
+      "url": "https://github.com/UniXNU/XnuPrelink.git",
+      "commit": "cece654a0d2eb258acd6ec0d221ff0ccf7a47b64",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/ci",
+      "url": "https://github.com/UniXNU/UniXNU.git",
+      "commit": "137740473de6ce9026484f69eb3c5d1703cf77ee",
+      "required": true,
+      "stage": "build",
+      "notes": "UniXNU main framework pinned by port-full74/build.py & payload.py"
+    },
+    {
+      "path": "work/ios18/nuwa",
+      "url": "https://github.com/pubglite55/UniXNU-nuwa.git",
+      "commit": "3a90d559b9b390a7382b094af158eec246d3623c",
+      "required": true,
+      "stage": "build",
+      "notes": "Referenced directly by tracked build script."
+    },
+    {
+      "path": "work/ios18/nuwa-locked",
+      "url": "https://github.com/pubglite55/UniXNU-nuwa.git",
+      "commit": "d82fc195e22df547770e56ae16648db91c1be429",
+      "required": true,
+      "stage": "build",
+      "notes": "prelink overlay, ShengPlatformPower, SoftwareAesProbe, legacy display generator"
+    },
+    {
+      "path": "work/ios18/nuwa-pass",
+      "url": "https://github.com/pubglite55/UniXNU-nuwa.git",
+      "commit": "f495a78f91e84aa153f0cc1c46eca5f2ddcbb7f0",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/raphael",
+      "url": "https://github.com/Gsjsjzhznsz/UniXNU-raphael-iOS18-K20Pro.git",
+      "commit": "0bab83ab2b8e2c98cd587ac88e3156cfe7f60b20",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/sm8550",
+      "url": "https://github.com/UniXNU/UniXNU-sm8550-common.git",
+      "commit": "2dc650ca76ae38715cd0712e60a44b14fe251745",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/upstream",
+      "url": "https://github.com/UniXNU/UniXNU.git",
+      "commit": "46e733132a52b16fb92f12802cfbe244814e6f2b",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/ios18/xnu",
+      "url": "https://github.com/apple-oss-distributions/xnu.git",
+      "commit": "43a90889846e00bfb5cf1d255cdc0a701a1e05a4",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:xnu (xnu-11417.140.69) pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/ram/src",
+      "url": "https://github.com/hxfuxyy/ios-macan.git",
+      "commit": "bf6106be492670acd05fac0ee7b7d037a48eafd9",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/root-src/IOStorageFamily",
+      "url": "https://github.com/apple-oss-distributions/IOStorageFamily.git",
+      "commit": "1b96f8f04b9dff4dc0277ac43625bf694e62c5aa",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:IOStorageFamily pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/uefi-dev/edk2-toolsrc",
+      "url": "https://github.com/tianocore/edk2.git",
+      "commit": "6951dfe7d59d144a3a980bd7eda699db2d8554ac",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/xnu-build/source/ArmCpu",
+      "url": "https://github.com/UniXNU/ArmCpu.git",
+      "commit": "5f3702697ed80fd2e98594de1af7e32b4b77b08b",
+      "required": true,
+      "stage": "build",
+      "notes": "driver:ArmCpu pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/ArmDTPlatform",
+      "url": "https://github.com/UniXNU/ArmDTPlatform.git",
+      "commit": "e8bd8d5de395c6cbc00d762c1bef57dbd15a448d",
+      "required": true,
+      "stage": "build",
+      "notes": "driver:ArmDTPlatform pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/AvailabilityVersions",
+      "url": "https://github.com/apple-oss-distributions/AvailabilityVersions.git",
+      "commit": "80d3cf03b6e9a9eebe90be15bea964dfa10c476e",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:AvailabilityVersions pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/GopFramebuffer",
+      "url": "https://github.com/UniXNU/GopFramebuffer.git",
+      "commit": "96c183498769aadd9af774ee71588570afb9b5e3",
+      "required": true,
+      "stage": "build",
+      "notes": "driver:GopFramebuffer pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/IOHIDFamily",
+      "url": "https://github.com/apple-oss-distributions/IOHIDFamily.git",
+      "commit": "b454d0f15744b4aa28f5f4edbd51b18bb2e4aa21",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:IOHIDFamily pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/QcomGeniSpi",
+      "url": "https://github.com/UniXNU/QcomGeniSpi.git",
+      "commit": "eac47baefe6a5d2368a70351e6ad1b6361bedbe2",
+      "required": true,
+      "stage": "build",
+      "notes": "driver:QcomGeniSpi pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/corecrypto-2023",
+      "url": "https://github.com/ONLYA/corecrypto-2023.git",
+      "commit": "11fba65b12d8830630e248dfa8344caf8b065f26",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:corecrypto-2023 pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/iig-port",
+      "url": "https://github.com/Nyktis/iig-port.git",
+      "commit": "ea6d147d668ca15d490da638012243fcd705f30d",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/xnu-build/source/libdispatch",
+      "url": "https://github.com/apple-oss-distributions/libdispatch.git",
+      "commit": "934ff27e48ab7a6ee799442c5f19ebbb990567e8",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:libdispatch pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/libplatform",
+      "url": "https://github.com/apple-oss-distributions/libplatform.git",
+      "commit": "8b02fc711d41a40477bfe857dd39755f250d1d7e",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:libplatform pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/libpthread",
+      "url": "https://github.com/apple-oss-distributions/libpthread.git",
+      "commit": "1ebf56b3a702df53213c2996e5e128a535d2577e",
+      "required": true,
+      "stage": "build",
+      "notes": "refer:libpthread pinned by port-full74/inputs.json"
+    },
+    {
+      "path": "work/xnu-build/source/llvm",
+      "url": "https://github.com/llvm/llvm-project.git",
+      "commit": "cd708029e0b2869e80abe31ddb175f7c35361f90",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/xnu-build/source/security-oss",
+      "url": "https://github.com/apple-oss-distributions/Security.git",
+      "commit": "69137e520532e175818418ad240a16f56684e8ad",
+      "required": false,
+      "stage": "reference",
+      "notes": ""
+    },
+    {
+      "path": "work/xnu-build/source/trust",
+      "url": "https://github.com/apple-oss-distributions/xnu.git",
+      "commit": "aca3beaa3dfbd42498b42c5e5ce20a938e6554e5",
+      "required": true,
+      "stage": "build",
+      "notes": "Referenced directly by tracked build script."
+    }
+  ],
+  "turnip_stage2": [
+    {
+      "path": "work/turnip/mesa",
+      "url": "https://gitlab.freedesktop.org/mesa/mesa.git",
+      "commit": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
+      "required": false,
+      "stage": "turnip-stage2",
+      "present_locally": false,
+      "notes": "Mesa Turnip pinned base; apply 36 patches from port-full74/UniXNU/patches/mesa/."
+    },
+    {
+      "path": "work/turnip/metal2vulkan",
+      "url": "https://github.com/UniXNU/metal2vulkan.git",
+      "commit": "87a869f7fc4b73265d4812c40d8cccb6a83c7b17",
+      "required": false,
+      "stage": "turnip-stage2",
+      "present_locally": false,
+      "notes": "Metal-to-Vulkan bridge (floor for OwnedCoherent IO-coherent BOs). Verify URL against UniXNU docs before cloning."
+    },
+    {
+      "path": "work/ios18/AdrenoMetal-bfb49d4",
+      "url": "https://github.com/UniXNU/AdrenoMetal.git",
+      "commit": "bfb49d4e7230e03898a51dea0d51c2ba79e69645",
+      "required": true,
+      "stage": "turnip-stage2",
+      "present_locally": true,
+      "notes": "Already pinned for Stage 1 (OriginalAcceleratorABI.h) and reused by Turnip Stage 2 Metal bundle."
+    }
+  ]
+}
