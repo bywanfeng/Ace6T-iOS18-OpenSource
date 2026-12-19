@@ -1,0 +1,37 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -99,8 +99,14 @@
+ #include <kern/kpc.h>
+ #endif /* CONFIG_CPU_COUNTERS */
+ 
++#if defined(BCM2837)
++/* SM8845 uses Aff2 for the cluster and Aff1 for the core in that cluster. */
++#define MPIDR_CPU_ID(v)      (((v) >> 8) & 0xffu)
++#define MPIDR_CLUSTER_ID(v)  (((v) >> 16) & 0xffu)
++#else
+ #define MPIDR_CPU_ID(mpidr_el1_val)             (((mpidr_el1_val) & MPIDR_AFF0_MASK) >> MPIDR_AFF0_SHIFT)
+ #define MPIDR_CLUSTER_ID(mpidr_el1_val)         (((mpidr_el1_val) & MPIDR_AFF1_MASK) >> MPIDR_AFF1_SHIFT)
++#endif
+ 
+ #if HAS_CLUSTER
+ static uint8_t cluster_initialized = 0;
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1706,7 +1706,7 @@
+ void
+ plr_boot_mark(unsigned int what, unsigned int value)
+ {
+-	if (!plr_irq_due || plr_row || !plr_console_ready() || plr_usb_console_attached() || !plr_idle_frame()) {
++	if (!plr_irq_due || plr_row || !plr_console_ready() || ml_get_cpu_count() != 1 || plr_usb_console_attached() || !plr_idle_frame()) {
+ 		return;
+ 	}
+ 	if (what == 'S' || what == 's') {
+@@ -1725,7 +1725,7 @@
+ plr_irq_mark(void)
+ {
+ 	static unsigned int digit;
+-	if (plr_row || !plr_console_ready() || plr_usb_console_attached() || !plr_idle_frame()) {
++	if (plr_row || !plr_console_ready() || ml_get_cpu_count() != 1 || plr_usb_console_attached() || !plr_idle_frame()) {
+ 		return;
+ 	}
+ 	digit = (digit + 1) % 10;

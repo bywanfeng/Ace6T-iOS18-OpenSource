@@ -1,0 +1,155 @@
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1476,6 +1476,8 @@
+ 			size_t len = MIN((size_t)(debug_buf_ptr - plr_start), sizeof(plr_panic_head) - 1);
+ 			memcpy(plr_panic_head, plr_start, len);
+ 			plr_panic_head[len] = 0;
++			extern void plr_usb_panic(const char *, size_t);
++			plr_usb_panic(plr_panic_head, len);
+ 		}
+ #endif
+ 		paniclog_append_noflush("\n");
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -816,6 +816,10 @@
+ 	 * header after stackshot while the panel is still printing diagnostics. */
+ 	extern char plr_panic_head[512];
+ 	if (plr_panic_head[0]) {
++		/* A posted CPU frame pauses the normal text console. Reclaim the
++		 * existing terminal only if the last copy has already completed. */
++		extern void plr_terminal_begin(void);
++		plr_terminal_begin();
+ 		paniclog_append_noflush("\nPLR FIRST %s\n", plr_panic_head);
+ 	}
+ #endif
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -961,6 +961,7 @@
+ 	    !strcmp(n, "keybagd") || !strcmp(n, "runningboardd") ||
+ 	    !strcmp(n, "cfprefsd") || !strcmp(n, "containermanagerd") ||
+ 	    !strcmp(n, "locationd") || !strcmp(n, "CommCenter") ||
++	    !strcmp(n, "thermalmonitord") || !strcmp(n, "audiomxd") || !strcmp(n, "watchdogd") ||
+ 	    !strcmp(n, "datamigratorhelper") || !strcmp(n, "com.apple.datamigrator") ||
+ 	    !strcmp(n, "com.apple.migrationpluginwrapper")) {
+ 		return n;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1460,6 +1460,15 @@
+ void
+ exit(proc_t p, struct exit_args *uap, int *retval)
+ {
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* Distinguish a real non-zero exit(2) from a signal. Capture the
++	 * original user call site before the exit path drops the task. */
++	if (uap->rval && !strcmp(p->p_comm, "SpringBoard") && p == current_proc()) {
++		extern void plr_record_service_exit(const char *, unsigned int, unsigned int);
++		printf("PLR SpringBoard exit(2) pid=%d rval=%d\n",proc_getpid(p),uap->rval);
++		plr_record_service_exit(p->p_comm, (unsigned int)proc_getpid(p), 0);
++	}
++#endif
+ 	p->p_xhighbits = ((uint32_t)(uap->rval) & 0xFF000000) >> 24;
+ 	exit1(p, W_EXITCODE((uint32_t)uap->rval, 0), retval);
+ 
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -932,7 +932,9 @@
+ static unsigned int plr_init_state;
+ /* The normal exit path still owns panic policy and corpse generation.
+  * Retain just the first failed instance of each service across respawns. */
+-static const char *const plr_service_names[] = {"SpringBoard", "backboardd", "watchdogd"};
++static const char *const plr_service_names[] = {
++	"SpringBoard", "backboardd", "watchdogd", "thermalmonitord", "CommCenter", "audiomxd"
++};
+ struct plr_exit_trace {
+ 	unsigned int state, pid, sig, slide, count;
+ 	uint32_t wd_open;
+@@ -940,7 +942,7 @@
+ 	uint64_t mh;
+ 	uintptr_t pc[8];
+ };
+-static struct plr_exit_trace plr_exits[3];
++static struct plr_exit_trace plr_exits[sizeof(plr_service_names) / sizeof(plr_service_names[0])];
+ extern void plr_display_summary(void);
+ extern void plr_usb_summary(void);
+ 
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2124,9 +2124,14 @@
+ 	}
+ 
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+-	if (signum == SIGKILL && sig_proc && !strcmp(sig_proc->p_comm, "SpringBoard")) {
+-		extern unsigned int plr_sb_kills;
+-		__atomic_add_fetch(&plr_sb_kills, 1u, __ATOMIC_RELAXED);
++	if (signum == SIGKILL && sig_proc &&
++	    (!strcmp(sig_proc->p_comm, "SpringBoard") || !strcmp(sig_proc->p_comm, "backboardd") ||
++	    !strcmp(sig_proc->p_comm, "thermalmonitord") || !strcmp(sig_proc->p_comm, "CommCenter") ||
++	    !strcmp(sig_proc->p_comm, "audiomxd"))) {
++		if (!strcmp(sig_proc->p_comm, "SpringBoard")) {
++			extern unsigned int plr_sb_kills;
++			__atomic_add_fetch(&plr_sb_kills, 1u, __ATOMIC_RELAXED);
++		}
+ 		proc_t caller = current_proc();
+ 		printf("PLR SIGKILL target=%d context=%d/%s ns=%u code=0x%llx\n",
+ 		    proc_getpid(sig_proc), caller ? proc_getpid(caller) : -1, caller ? caller->p_comm : "?",
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -864,6 +864,30 @@
+ 	}
+ }
+ 
++/* Before a CPU frame, verbose logs can scroll the entire 79x87 panel
++ * once per line while holding the console lock. Leave a block of blank
++ * lines with one in-place scroll when the full USB copy is available.
++ * Preserve VT100 subregions, panic text and detached console behaviour. */
++static void
++gc_next_text_line(void)
++{
++	if (gc_y < gc_scrreg_bottom - 1) {
++		gc_y++;
++		return;
++	}
++	unsigned int rows = 1;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	extern int plr_usb_console_attached(void);
++	if (!gc_scrreg_top && gc_scrreg_bottom == vinfo.v_rows && gc_scrreg_bottom >= 64 &&
++	    gc_buffer_rows >= gc_scrreg_bottom && vinfo.v_columns == 79 &&
++	    !panic_active() && plr_usb_console_attached()) {
++		rows = 16;
++	}
++#endif
++	gc_scroll_up(rows, gc_scrreg_top, gc_scrreg_bottom);
++	gc_y = gc_scrreg_bottom - rows;
++}
++
+ static void
+ gc_putc_normal(unsigned char ch)
+ {
+@@ -892,12 +916,7 @@
+ 	case 0x0b:
+ 	case 0x0c:
+ 	case '\n':              /* Line feed		 */
+-		if (gc_y >= gc_scrreg_bottom - 1) {
+-			gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-			gc_y = gc_scrreg_bottom - 1;
+-		} else {
+-			gc_y++;
+-		}
++		gc_next_text_line();
+ 		break;
+ 	case '\r':              /* Carriage return	 */
+ 		gc_x = 0;
+@@ -921,12 +940,7 @@
+ 		if (ch >= ' ') {
+ 			if (gc_hanging_cursor) {
+ 				gc_x = 0;
+-				if (gc_y >= gc_scrreg_bottom - 1) {
+-					gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-					gc_y = gc_scrreg_bottom - 1;
+-				} else {
+-					gc_y++;
+-				}
++				gc_next_text_line();
+ 				gc_hanging_cursor = 0;
+ 			}
+ 			gc_paint_char(gc_x, gc_y, (ch >= 0x60 && ch <= 0x7f) ? ch + gc_charset[gc_charset_select]

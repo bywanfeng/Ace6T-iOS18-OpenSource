@@ -1,0 +1,120 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -3052,6 +3052,11 @@
+ 	}
+ }
+ 
++/* PLR110 firmware scanout. The early console crops the last 144 rows.
++ * Keep the first mapping's cache mode for later aliases including IOKit. */
++int plr_gop_wcomb;
++static int plr_gop_mode_set;
++
+ void
+ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ {
+@@ -3135,6 +3140,19 @@
+ 					newMapSize = (unsigned int) round_page(boot_vinfo->v_length);
+ 				} else {
+ 					newMapSize = (unsigned int) round_page(new_vinfo.v_height * new_vinfo.v_rowbytes);                      /* Remember size */
++				}
++				if (new_vinfo.v_physaddr == 0xfc800000ULL && new_vinfo.v_width == 1272 &&
++				    (new_vinfo.v_height == 2656 || new_vinfo.v_height == 2800) &&
++				    new_vinfo.v_rowbytes == 5088 && new_vinfo.v_depth == 32 &&
++				    !new_vinfo.v_rotate && !boot_vinfo->v_offset &&
++				    newMapSize <= round_page(5088U * 2800U)) {
++					if (!plr_gop_mode_set) {
++						unsigned int wc = 0;
++						plr_gop_wcomb = flags == VM_WIMG_WCOMB ||
++						    (PE_parse_boot_argn("plr-fb-wc", &wc, sizeof(wc)) && wc == 1);
++						plr_gop_mode_set = 1;
++					}
++					flags = plr_gop_wcomb ? VM_WIMG_WCOMB : VM_WIMG_IO;
+ 				}
+ 				newVideoVirt = ml_io_map_unmappable((vm_map_offset_t)new_vinfo.v_physaddr, newMapSize, flags);   /* Allocate address space for framebuffer */
+ 			}
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7358,15 +7358,15 @@
+ 	return 0;
+ }
+ 
+-/* Same-build, disposable Data only. Matches UniXNU make-data-seed.py's
+- * migration dictionary and Trogdor k48. Never replace a preference or
+- * remove a pending migration request. No Setup or service policy edits. */
++/* Both files are new preferences on the verified RAM volume only.
++ * The display keys follow Ace6tBootPrefs, without changing Setup or watchdogd. */
+ static int
+-plr_seed_same_build(proc_t p, dev_t expected)
++plr_seed_same_build(proc_t p, dev_t expected, bool keep_awake)
+ {
+ 	static const char prefdir[] = "/private/var/mobile/Library/Preferences";
+-	static const char path[] = "/private/var/mobile/Library/Preferences/com.apple.migration.plist";
+-	static const char xml[] =
++	static const char migration_path[] = "/private/var/mobile/Library/Preferences/com.apple.migration.plist";
++	static const char display_path[] = "/private/var/mobile/Library/Preferences/com.apple.springboard.plist";
++	static const char migration[] =
+ 	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+ 	    "<plist version=\"1.0\"><dict>"
+ 	    "<key>LastSystemVersion</key><string>22G100</string>"
+@@ -7374,6 +7374,17 @@
+ 	    "<key>SyntheticDidUpgrade</key><false/>"
+ 	    "<key>buildVersion</key><string>22G100</string>"
+ 	    "</dict></dict></plist>";
++	static const char display[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
++	    "<plist version=\"1.0\"><dict>"
++	    "<key>SBDisableAutoDim</key><true/>"
++	    "<key>SBDontDimOrLockOnAC</key><true/>"
++	    "<key>SBDisableIdleSleep</key><true/>"
++	    "</dict></plist>";
++	_Static_assert(sizeof(display) <= sizeof(migration), "pref readback");
++	const char *path = keep_awake ? display_path : migration_path;
++	const char *xml = keep_awake ? display : migration;
++	const int length = keep_awake ? sizeof(display) - 1 : sizeof(migration) - 1;
+ 	vfs_context_t ctx = vfs_context_current();
+ 	vnode_t vp = NULLVP;
+ 	int err = vnode_lookup("/private/var/datamigrator/migrate",
+@@ -7399,7 +7410,7 @@
+ 	 * all writes to a newly created file in the verified RAM mount. */
+ 	struct plr_pref_check {
+ 		struct vnode_attr attr;
+-		char copy[sizeof(xml) - 1];
++		char copy[sizeof(migration) - 1];
+ 	};
+ 	struct plr_pref_check *check = kalloc_type(struct plr_pref_check, Z_WAITOK | Z_ZERO);
+ 	if (!check) {
+@@ -7415,16 +7426,16 @@
+ 	err = vnode_vtype(vp) == VREG ? plr_check_volume(vp, 2, expected) : EFTYPE;
+ 	int resid = 0;
+ 	if (!err) {
+-		err = vn_rdwr(UIO_WRITE, vp, (caddr_t)xml, sizeof(xml) - 1, 0, UIO_SYSSPACE,
++		err = vn_rdwr(UIO_WRITE, vp, (caddr_t)xml, length, 0, UIO_SYSSPACE,
+ 		    IO_UNIT | IO_SYNC, vfs_context_ucred(ctx), &resid, p);
+ 		if (!err && resid) {
+ 			err = EIO;
+ 		}
+ 	}
+ 	if (!err) {
+-		err = vn_rdwr(UIO_READ, vp, check->copy, sizeof(check->copy), 0,
++		err = vn_rdwr(UIO_READ, vp, check->copy, length, 0,
+ 		    UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, p);
+-		if (!err && (resid || memcmp(check->copy, xml, sizeof(check->copy)))) {
++		if (!err && (resid || memcmp(check->copy, xml, length))) {
+ 			err = EIO;
+ 		}
+ 	}
+@@ -7489,8 +7500,13 @@
+ 		unsigned int same_build = 0;
+ 		if (!rc && PE_parse_boot_argn("plr-same-build", &same_build, sizeof(same_build)) &&
+ 		    same_build == 1) {
+-			int seed_rc = plr_seed_same_build(p, dev[2]);
++			int seed_rc = plr_seed_same_build(p, dev[2], false);
+ 			printf("PLR Data seed=22G100 rc=%d\n", seed_rc);
++			unsigned int awake = 0;
++			if (!seed_rc && PE_parse_boot_argn("plr-keep-awake", &awake, sizeof(awake)) && awake == 1) {
++				int display_rc = plr_seed_same_build(p, dev[2], true);
++				printf("PLR Data display prefs rc=%d\n", display_rc);
++			}
+ 		}
+ 	}
+ 	vnode_put(lower);

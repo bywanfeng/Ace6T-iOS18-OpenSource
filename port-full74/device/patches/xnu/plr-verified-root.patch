@@ -1,0 +1,106 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -483,6 +483,9 @@
+ {
+ 	struct uthread *ut;
+ 	vnode_t init_rootvnode = NULLVP;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	dev_t plr_selected = NODEV;
++#endif
+ 	struct proc_ro_data kernproc_ro_data = {
+ 		.p_csflags = CS_VALID,
+ 	};
+@@ -883,6 +886,10 @@
+ 
+ 		bsd_init_kprintf("calling setconf\n");
+ 		setconf();
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++		/* set_rootvnode will replace rootdev with the mounted device. */
++		plr_selected = rootdev;
++#endif
+ #if CONFIG_NETBOOT
+ 		netboot = (mountroot == netboot_mountroot);
+ #endif
+@@ -942,9 +949,24 @@
+ 		if (require_rootauth) {
+ 			/* enforce sealedness */
+ 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++			/* PLR110 development port. Follow UniXNU-nuwa's owner root
++			 * binding model. The read-only RAM driver authenticates the
++			 * signed manifest and verifies every block it returns.
++			 * Always require its live binding, even on native success. */
++			extern int plr_verified_boot_root(vnode_t, dev_t);
++			int binding = plr_verified_boot_root(rootvnode, plr_selected);
++			printf("PLR root selected=%x mounted=%x APFS auth=%d VerifiedRoot=%d\n",
++			    (unsigned)plr_selected, (unsigned)rootdev, autherr, binding);
++			if (binding || (autherr && autherr != EAUTH && autherr != EACCES &&
++			    autherr != EPERM && autherr != ENOTSUP && autherr != ENOENT)) {
++				panic("PLR root rejected: binding=%d APFS=%d", binding, autherr);
++			}
++#else
+ 			if (autherr) {
+ 				panic("rootvp not authenticated after mounting");
+ 			}
++#endif
+ 		}
+ 	}
+ 
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7159,9 +7159,27 @@
+ 	if (!device) {
+ 		return ENXIO;
+ 	}
+-	int ok = vnode_specrdev(device) == live;
++	int ok = vnode_vtype(device) == VBLK && vnode_specrdev(device) == live;
+ 	vnode_put(device);
+ 	return ok ? 0 : EAUTH;
++}
++
++/* Only index 0 can authorize the boot root. plr_mount_source resolves the
++ * unique read-only APFS UUID below the retained, authenticated PlrReadOnly
++ * instance. SystemOS, Data and unrelated IOMedia cannot satisfy this check. */
++int plr_verified_boot_root(vnode_t, dev_t);
++int
++plr_verified_boot_root(vnode_t root, dev_t selected)
++{
++	if (!root || selected == NODEV || root != rootvnode || selected != rootdev ||
++	    vnode_vtype(root) != VDIR) {
++		return ENXIO;
++	}
++	mount_t mp = vnode_mount(root);
++	if (!mp || !(vfs_flags(mp) & MNT_ROOTFS)) {
++		return EAUTH;
++	}
++	return plr_check_volume(root, 0, selected);
+ }
+ 
+ /* Darwin 24 arm64 APFS user mount request, following the pinned nuwa
+@@ -7257,9 +7275,11 @@
+ 	int err = plr_check_volume(lower, 0, dev[0]);
+ 	if (!err) {
+ 		err = plr_mount_one(p, scratch, 1, dev[1], lower);
++		printf("PLR SystemOS mount and identity=%d\n", err);
+ 	}
+ 	if (!err) {
+ 		err = plr_mount_one(p, scratch, 2, dev[2], lower);
++		printf("PLR Data mount and identity=%d\n", err);
+ 	}
+ 	if (!err) {
+ 		err = plr_check_volume(lower, 0, dev[0]);
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -548,7 +548,11 @@
+ 	    PE_state.video.v_width == 1272 && PE_state.video.v_height == 2800 &&
+ 	    PE_state.video.v_rowBytes == 5088 && PE_state.video.v_depth == 32 &&
+ 	    PE_parse_boot_argn("-v", &verbose, sizeof(verbose))) {
+-		PE_initialize_console(&PE_state.video, kPETextMode);
++		/* Keep the last nine text rows out of the rounded corners.
++		 * The display and touch owners still see the original PE_state. */
++		PE_Video text = PE_state.video;
++		text.v_height -= 144;
++		PE_initialize_console(&text, kPETextMode);
+ 		/* kPETextMode alone leaves gc_enabled false until PE_init_iokit.
+ 		 * Reuse the pre-VM console and its built-in unbuffered font.
+ 		 * vcattach releases this acquisition and replays msgbuf later. */

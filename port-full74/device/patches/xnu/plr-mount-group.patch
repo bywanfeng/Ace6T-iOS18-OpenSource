@@ -1,0 +1,169 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7132,6 +7132,146 @@
+  *		word width of the kernel. Once the self-exec completes, the
+  *		initproc might be different.
+  */
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++#if !CONFIG_UNION_MOUNTS
++#error "PLR110 needs XNU union mounts"
++#endif
++extern int plr_mount_source(unsigned, dev_t *, char *, size_t);
++
++/* Device identities are resolved by the verified storage group. Never guess
++ * a BSD name or use a backup volume if an expected provider goes away. */
++static int
++plr_check_volume(vnode_t root, unsigned unit, dev_t expected)
++{
++	char name[64] = {0};
++	dev_t live = NODEV;
++	if (!root || expected == NODEV || !plr_mount_source(unit, &live, name, sizeof(name)) ||
++	    live != expected) {
++		return EAUTH;
++	}
++	mount_t mp = vnode_mount(root);
++	if (!mp || strcmp(vfs_statfs(mp)->f_fstypename, "apfs") ||
++	    (!!(vfs_flags(mp) & MNT_RDONLY) != (unit != 2)) ||
++	    (!!(vfs_flags(mp) & MNT_UNION) != (unit == 1))) {
++		return EAUTH;
++	}
++	vnode_t device = vfs_devvp(mp);
++	if (!device) {
++		return ENXIO;
++	}
++	int ok = vnode_specrdev(device) == live;
++	vnode_put(device);
++	return ok ? 0 : EAUTH;
++}
++
++/* Darwin 24 arm64 APFS user mount request, following the pinned nuwa
++ * xnu-11417 owner mount. The process scratch page is reused only before exec. */
++static int
++plr_mount_one(proc_t p, user_addr_t scratch, unsigned unit, dev_t expected, vnode_t lower)
++{
++	char path[64] = {0};
++	dev_t live = NODEV;
++	const char *point = unit == 1 ? "/" : "/private/var";
++	if (!plr_mount_source(unit, &live, path, sizeof(path)) || live != expected) {
++		return EAUTH;
++	}
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current());
++	if (error) {
++		return error;
++	}
++	int same = vnode_vtype(vp) == VBLK && vnode_specrdev(vp) == expected;
++	vnode_put(vp);
++	if (!same) {
++		return EAUTH;
++	}
++	if (unit == 2) {
++		error = vnode_lookup(point, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current());
++		if (error) {
++			return error;
++		}
++		same = vnode_vtype(vp) == VDIR && vnode_mount(vp) == vnode_mount(lower) &&
++		    !vnode_mountedhere(vp) && vp != lower;
++		vnode_put(vp);
++		if (!same) {
++			return EAUTH;
++		}
++	}
++	uint8_t payload[0x150] = {0};
++	user64_addr_t spec = scratch + 0x160;
++	uint64_t mode = unit == 1 ? MNT_RDONLY : 0;
++	uint16_t mountMode = 1;
++	uint32_t anon = 99;
++	memcpy(payload, &spec, sizeof(spec));
++	memcpy(payload + 8, &mode, sizeof(mode));
++	memcpy(payload + 16, &mountMode, sizeof(mountMode));
++	memcpy(payload + 0x144, &anon, sizeof(anon));
++	memcpy(payload + 0x148, &anon, sizeof(anon));
++	struct mount_args req = {
++		.type = scratch + 0x100, .path = scratch + 0x120,
++		.flags = unit == 1 ? (MNT_RDONLY | MNT_UNION) : (MNT_NOSUID | MNT_NODEV),
++		.data = scratch + 0x200,
++	};
++	int32_t result = 0;
++	if ((error = copyout("apfs", req.type, 5)) ||
++	    (error = copyout(point, req.path, strlen(point) + 1)) ||
++	    (error = copyout(path, spec, strlen(path) + 1)) ||
++	    (error = copyout(payload, req.data, sizeof(payload))) ||
++	    (error = mount(p, &req, &result))) {
++		return error;
++	}
++	error = vnode_lookup(point, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current());
++	if (error) {
++		return error;
++	}
++	error = plr_check_volume(vp, unit, expected);
++	if (!error && unit == 1 && (rootvnode != vp || vnode_mountedhere(lower) != vnode_mount(vp))) {
++		error = EAUTH;
++	}
++	if (!error && unit == 2 && (vfs_flags(vnode_mount(vp)) & (MNT_NODEV | MNT_NOSUID)) != (MNT_NODEV | MNT_NOSUID)) {
++		error = EAUTH;
++	}
++	vnode_put(vp);
++	return error;
++}
++
++static int
++plr_mount_group(proc_t p, user_addr_t scratch)
++{
++	char path[64] = {0};
++	dev_t dev[3] = {NODEV, NODEV, NODEV};
++	for (unsigned i = 0; i < 3; i++) {
++		if (!plr_mount_source(i, &dev[i], path, sizeof(path)) || dev[i] == NODEV) {
++			return ENXIO;
++		}
++		for (unsigned j = 0; j < i; j++) {
++			if (dev[i] == dev[j]) {
++				return EAUTH;
++			}
++		}
++	}
++	vnode_t lower = rootvnode;
++	if (!lower || vnode_get(lower)) {
++		return ENXIO;
++	}
++	int err = plr_check_volume(lower, 0, dev[0]);
++	if (!err) {
++		err = plr_mount_one(p, scratch, 1, dev[1], lower);
++	}
++	if (!err) {
++		err = plr_mount_one(p, scratch, 2, dev[2], lower);
++	}
++	if (!err) {
++		err = plr_check_volume(lower, 0, dev[0]);
++	}
++	if (!err) {
++		err = plr_check_volume(rootvnode, 1, dev[1]);
++	}
++	vnode_put(lower);
++	return err;
++}
++#endif
++
+ static int
+ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
+ {
+@@ -7271,8 +7411,19 @@
+ 	exec_log_handle = os_log_create("com.apple.xnu.bsd", "exec");
+ #endif /* DEVELOPMENT || DEBUG */
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (map_page_size < 4096 || mach_vm_allocate_kernel(map, &scratch_addr, map_page_size,
++	    VM_MAP_KERNEL_FLAGS_ANYWHERE()) != KERN_SUCCESS || !scratch_addr) {
++		panic("PLR mount scratch unavailable");
++	}
++	int plr_status = plr_mount_group(p, (user_addr_t)scratch_addr);
++	if (plr_status) {
++		panic("PLR APFS group rejected (%d)", plr_status);
++	}
++#else
+ 	(void) mach_vm_allocate_kernel(map, &scratch_addr, map_page_size,
+ 	    VM_MAP_KERNEL_FLAGS_ANYWHERE());
++#endif
+ #if CONFIG_MEMORYSTATUS
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */

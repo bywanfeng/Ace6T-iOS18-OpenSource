@@ -1,0 +1,14 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2105,6 +2105,11 @@
+ 			}
+ 			segPLKTEXTEXECB = segKCTEXTEXECB;
+ 			segSizePLKTEXTEXEC = segSizeKCTEXTEXEC;
++			/* The relocated kernel envelope now encloses the retained kexts.
++			 * There is no __kmod_start table in this fileset. Let vm_tag_bt
++			 * consult the active kext accounts for the original code range. */
++			vm_kernel_builtinkmod_text = segPLKTEXTEXECB;
++			vm_kernel_builtinkmod_text_end = segPLKTEXTEXECB + segSizePLKTEXTEXEC;
+ 		} else {
+ 			assert(segKCTEXTEXECB <= segLASTB);
+ 			assert(segKCTEXTEXECB + segSizeKCTEXTEXEC >= segLASTB + segSizeLAST);

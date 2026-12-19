@@ -1,0 +1,150 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -948,6 +948,25 @@
+ }
+ #endif
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++/* Match the full exec basename. p_comm truncates both migration helpers.
++ * Adapted from nuwa BootProcessProbe's startup process list. */
++const char *plr_boot_name(proc_t);
++const char *
++plr_boot_name(proc_t p)
++{
++	const char *n = p->p_name[0] ? p->p_name : p->p_comm;
++	if (proc_getpid(p) <= 32 || !strcmp(n, "SpringBoard") || !strcmp(n, "backboardd") ||
++	    !strcmp(n, "PreBoard") || !strcmp(n, "Setup") || !strcmp(n, "lsd") ||
++	    !strcmp(n, "keybagd") || !strcmp(n, "runningboardd") ||
++	    !strcmp(n, "datamigratorhelper") || !strcmp(n, "com.apple.datamigrator") ||
++	    !strcmp(n, "com.apple.migrationpluginwrapper")) {
++		return n;
++	}
++	return NULL;
++}
++#endif
++
+ void
+ set_proc_name(struct image_params *imgp, proc_t p)
+ {
+@@ -4804,9 +4823,9 @@
+ 	if (!error && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
+ 		proc_knote(p, NOTE_EXEC);
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+-		if (proc_getpid(p) <= 32 || !strcmp(p->p_comm, "SpringBoard") ||
+-		    !strcmp(p->p_comm, "backboardd")) {
+-			printf("PLR exec %d %s\n", proc_getpid(p), p->p_comm);
++		const char *plr_name = plr_boot_name(p);
++		if (plr_name) {
++			printf("PLR exec %d %s\n", proc_getpid(p), plr_name);
+ 		}
+ #endif
+ 	}
+@@ -5416,9 +5435,9 @@
+ 	if (exec_done && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
+ 		proc_knote(p, NOTE_EXEC);
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+-		if (proc_getpid(p) <= 32 || !strcmp(p->p_comm, "SpringBoard") ||
+-		    !strcmp(p->p_comm, "backboardd")) {
+-			printf("PLR exec %d %s\n", proc_getpid(p), p->p_comm);
++		const char *plr_name = plr_boot_name(p);
++		if (plr_name) {
++			printf("PLR exec %d %s\n", proc_getpid(p), plr_name);
+ 		}
+ #endif
+ 	}
+@@ -7304,6 +7323,38 @@
+ 	return err;
+ }
+ 
++/* Called before exec on the digest-checked virgin PlrVolatileData only.
++ * Do not substitute a software service for any existing guest keybag. */
++static int
++plr_fresh_data(dev_t expected)
++{
++	static const char *const paths[] = {
++		"/private/var/keybags/systembag.kb", "/private/var/keybags/systembag.kb.writing"
++	};
++	vnode_t vp = NULLVP;
++	int err = vnode_lookup("/private/var/keybags", VNODE_LOOKUP_NOFOLLOW,
++	    &vp, vfs_context_current());
++	if (err) {
++		return err;
++	}
++	err = vnode_vtype(vp) == VDIR ? plr_check_volume(vp, 2, expected) : ENOTDIR;
++	vnode_put(vp);
++	if (err) {
++		return err;
++	}
++	for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
++		err = vnode_lookup(paths[i], VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current());
++		if (!err) {
++			vnode_put(vp);
++			return EEXIST;
++		}
++		if (err != ENOENT) {
++			return err;
++		}
++	}
++	return 0;
++}
++
+ static int
+ plr_mount_group(proc_t p, user_addr_t scratch)
+ {
+@@ -7343,6 +7394,12 @@
+ 		if (err) {
+ 			printf("PLR SystemOS cache lookup or identity failed %d\n", err);
+ 		}
++	}
++	if (!err) {
++		extern int plr_start_ram_state(void);
++		int fresh = plr_fresh_data(dev[2]);
++		int rc = fresh ? fresh : plr_start_ram_state();
++		printf("PLR AKS RAM freshCheck=%d start=%x\n", fresh, (unsigned int)rc);
+ 	}
+ 	vnode_put(lower);
+ 	return err;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1507,9 +1507,10 @@
+ 	 * Capture early service failures before the normal exit policy runs.
+ 	 */
+ #if defined(ARM64_BOARD_CONFIG_BCM2837)
+-	if (proc_getpid(p) <= 32 || !strcmp(p->p_comm, "SpringBoard") ||
+-	    !strcmp(p->p_comm, "backboardd")) {
+-		printf("PLR exit request %d %s wait-status=%x\n", proc_getpid(p), p->p_comm, (unsigned)rv);
++	extern const char *plr_boot_name(proc_t);
++	const char *plr_name = plr_boot_name(p);
++	if (plr_name) {
++		printf("PLR exit request %d %s wait-status=%x\n", proc_getpid(p), plr_name, (unsigned)rv);
+ 	}
+ #endif
+ 	/*
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1663,19 +1663,23 @@
+ void
+ plr_boot_progress(unsigned int sec, unsigned int calls)
+ {
+-	static unsigned int previous;
++	static unsigned int previous, unchanged_since;
+ 	unsigned int entered, returned, polls, error;
+ 	unsigned int ticks = plr_watchdog_progress(&entered, &returned);
+ 	unsigned int usb = plr_usb_progress(&polls, &error);
+ 	unsigned int kills = __atomic_load_n(&plr_sb_kills, __ATOMIC_RELAXED);
+ 	unsigned int frame = plr_idle_frame();
+ 	bool stable = frame && frame == previous;
++	if (!stable) {
++		unchanged_since = sec;
++	}
++	bool early_stall = frame <= 3 && sec - unchanged_since >= 15;
+ 	previous = frame;
+ 	char line[72];
+ 	int len = snprintf(line, sizeof(line), "T%u P%u F%u K%u W%u I%u/%u U%u.%u E%u",
+ 	    sec, calls, frame, kills, ticks, entered, returned, usb, polls, error);
+ 
+-	if (stable && (kills || usb == 3) && ml_get_cpu_count() == 1 && len > 0 &&
++	if (stable && (kills || usb == 3 || early_stall) && ml_get_cpu_count() == 1 && len > 0 &&
+ 	    (size_t)len < sizeof(line)) {
+ 		/* One glyph per critical section on this single-CPU profile.
+ 		 * Abort on any frame change, active copy or terminal takeover. */

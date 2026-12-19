@@ -1,0 +1,18 @@
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -811,6 +811,15 @@
+ 		panic_print_vnodes();
+ 	}
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* The watchdog panic can stop before halt_all_cpus. Reuse the formatted
++	 * header after stackshot while the panel is still printing diagnostics. */
++	extern char plr_panic_head[512];
++	if (plr_panic_head[0]) {
++		paniclog_append_noflush("\nPLR FIRST %s\n", plr_panic_head);
++	}
++#endif
++
+ 	panic_bt_depth--;
+ }
+ 

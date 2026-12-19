@@ -1,0 +1,209 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1669,9 +1669,41 @@
+ extern volatile uint32_t armcpu_irq_drain_most;
+ void plr_irq_mark(void);
+ 
+-/* PPI 27 witness above the normal line. No console API, shared glyph
+- * scratch, mapping, locking or log output in interrupt context. Only the
+- * validated single-CPU boot console, and never during a frame copy. */
++/* One validated glyph at a time, no console lock, allocation or I/O API.
++ * Fixed fields above T survive a frozen USB path while scanout is static. */
++static void
++plr_glyph(unsigned int col, unsigned int ch)
++{
++	const unsigned char *glyph = iso_font + ch * ISO_CHAR_HEIGHT;
++	uintptr_t base = vinfo.v_baseaddr + 75 * VC_CELL_HEIGHT * vinfo.v_rowbytes +
++	    col * VC_CELL_WIDTH * 4;
++	for (unsigned int y = 0; y < ISO_CHAR_HEIGHT; y++) {
++		uint32_t *dst = (uint32_t *)(base + y * 2 * vinfo.v_rowbytes);
++		for (unsigned int x = 0; x < ISO_CHAR_WIDTH; x++) {
++			vc_store_pixel_32(dst + 2 * x, glyph[y] & (1u << x) ? vc_color_fore : vc_color_back);
++		}
++	}
++}
++
++void plr_boot_mark(unsigned int, unsigned int);
++void
++plr_boot_mark(unsigned int what, unsigned int value)
++{
++	if (!plr_irq_due || plr_row || !plr_console_ready() || !plr_idle_frame()) {
++		return;
++	}
++	if (what == 'S' || what == 's') {
++		plr_glyph(8, what);
++	} else if (what == 'Q' || what == 'W') {
++		plr_glyph(what == 'Q' ? 11 : 14, what);
++	} else if (what == 'P') {
++		plr_glyph(17, what);
++		for (unsigned int i = 0; i < 8; ++i) {
++			plr_glyph(18 + i, "0123456789ABCDEF"[(value >> (28 - 4 * i)) & 15]);
++		}
++	}
++}
++
+ void
+ plr_irq_mark(void)
+ {
+@@ -1680,18 +1712,8 @@
+ 		return;
+ 	}
+ 	digit = (digit + 1) % 10;
+-	for (unsigned int n = 0; n < 2; ++n) {
+-		unsigned int ch = n ? '0' + digit : 'H';
+-		const unsigned char *glyph = iso_font + ch * ISO_CHAR_HEIGHT;
+-		uintptr_t base = vinfo.v_baseaddr + 75 * VC_CELL_HEIGHT * vinfo.v_rowbytes +
+-		    (4 + n) * VC_CELL_WIDTH * 4;
+-		for (unsigned int y = 0; y < ISO_CHAR_HEIGHT; y++) {
+-			uint32_t *dst = (uint32_t *)(base + y * 2 * vinfo.v_rowbytes);
+-			for (unsigned int x = 0; x < ISO_CHAR_WIDTH; x++) {
+-				vc_store_pixel_32(dst + 2 * x, glyph[y] & (1u << x) ? vc_color_fore : vc_color_back);
+-			}
+-		}
+-	}
++	plr_glyph(4, 'H');
++	plr_glyph(5, '0' + digit);
+ }
+ 
+ /* Confirm the sleep path before console suspension. No console lock, USB,
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1226,6 +1226,15 @@
+ 	read_lbr();
+ #endif
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* Mark the first caller before a debugger or nested snapshot can stall. */
++	extern void plr_boot_mark(unsigned int, unsigned int);
++	static unsigned int plr_first_panic;
++	if (!__atomic_exchange_n(&plr_first_panic, 1u, __ATOMIC_RELAXED)) {
++		unsigned long delta = panic_caller - vm_kernel_stext;
++		plr_boot_mark('P', delta < 0x20000000UL ? (unsigned int)delta : 0);
++	}
++#endif
+ 	/* optionally call sync, to reduce lost logs on restart, avoid on recursive panic. Unsafe due to unbounded sync() duration */
+ 	if ((panic_options_mask & DEBUGGER_OPTION_SYNC_ON_PANIC_UNSAFE) && (CPUDEBUGGERCOUNT == 0)) {
+ 		sync_internal();
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -1147,12 +1147,19 @@
+ 	mp_rendezvous_lock();
+ #endif
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	extern void plr_boot_mark(unsigned int, unsigned int);
++	plr_boot_mark('S', 0);
++#endif
+ 	stackshot_stats.last_abs_start = mach_absolute_time();
+ 	stackshot_stats.last_abs_end = 0;
+ 
+ 	rv = DebuggerTrapWithState(DBOP_STACKSHOT, NULL, NULL, NULL, 0, NULL, FALSE, 0, NULL);
+ 
+ 	stackshot_stats.last_abs_end = mach_absolute_time();
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	plr_boot_mark('s', 0);
++#endif
+ 	stackshot_stats.stackshots_taken++;
+ 	stackshot_stats.stackshots_duration += (stackshot_stats.last_abs_end - stackshot_stats.last_abs_start);
+ 
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -35,6 +35,10 @@
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+ extern "C" void plr_watchdog_access(IOService *, unsigned, int);
+ extern "C" void plr_watchdog_result(IOService *, IOReturn);
++extern "C" void plr_boot_mark(unsigned int, unsigned int);
++extern "C" unsigned int plr_wd_checkins;
++unsigned int plr_wd_checkins;
++static uint64_t plr_wd_client_id;
+ #endif
+ #include <IOKit/IORegistryEntry.h>
+ #include <IOKit/IOCatalogue.h>
+@@ -4287,6 +4291,20 @@
+ 		options &= ~kIOWaitQuietPanicOnFailure;
+ 	}
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* watchdogd asks for 60 or 120 s, option 1 before entitlement checks.
++	 * Measure THIS call. Opening the user client does not start the wait. */
++	if (wait_time.tv_sec >= 41 && service == IOService::getServiceRoot()) {
++		int pid = proc_selfpid();
++		IOLog("PLR quiet start pid=%d seconds=%u busy=%u opts=%x\n",
++		    pid, (unsigned)wait_time.tv_sec, service->getBusyState(), options);
++		uint64_t start = mach_absolute_time();
++		IOReturn result = service->waitQuietWithOptions(timeoutNS, options);
++		IOLog("PLR quiet end pid=%d rc=%x ticks=%llu busy=%u\n", pid, result,
++		    mach_absolute_time() - start, service->getBusyState());
++		return result;
++	}
++#endif
+ 	return service->waitQuietWithOptions(timeoutNS, options);
+ }
+ 
+@@ -4583,6 +4601,10 @@
+ 	*result = res;
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+ 	if (connect_type == 1 && service->metaCast("IOWatchdog")) {
++		if (!err && !res && client) {
++			__atomic_store_n(&plr_wd_client_id, client->getRegistryEntryID(), __ATOMIC_RELEASE);
++			IOLog("PLR watchdog client pid=%d\n", proc_selfpid());
++		}
+ 		plr_watchdog_result(service, err ? err : res);
+ 	}
+ #endif
+@@ -6458,6 +6480,15 @@
+ {
+ 	IOReturn ret;
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* Registry IDs avoid holding a user client reference or inspecting
++	 * arbitrary method payloads. Selector 1 is a check-in, 2 requests panic. */
++	uint64_t wd = __atomic_load_n(&plr_wd_client_id, __ATOMIC_ACQUIRE);
++	bool observe = wd && (selector == 1 || selector == 2 || selector == 9) && getRegistryEntryID() == wd;
++	if (observe && selector == 2) {
++		plr_boot_mark('W', 0);
++	}
++#endif
+ 	ipcEnter(defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone);
+ 	if (uc2022) {
+ 		ret = ((IOUserClient2022 *) this)->externalMethod(selector, (IOExternalMethodArgumentsOpaque *) args);
+@@ -6465,6 +6496,15 @@
+ 		ret = externalMethod(selector, args);
+ 	}
+ 	ipcExit(defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	if (observe && selector == 1 && !ret) {
++		__atomic_fetch_add(&plr_wd_checkins, 1u, __ATOMIC_RELAXED);
++	}
++	if (observe && selector == 9 && !ret && args->structureOutput && args->structureOutputSize == 2) {
++		const uint8_t *cfg = (const uint8_t *)args->structureOutput;
++		IOLog("PLR watchdog quiet enabled=%u extended=%u\n", cfg[0], cfg[1]);
++	}
++#endif
+ 
+ 	return ret;
+ }
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -5649,6 +5649,9 @@
+ 	}
+ }
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++extern "C" void plr_boot_mark(unsigned int, unsigned int);
++#endif
+ IOReturn
+ IOService::waitQuietWithOptions( uint64_t timeout, IOOptionBits options )
+ {
+@@ -5706,6 +5709,11 @@
+ 		} else if (timeout < (41ull * NSEC_PER_SEC)) {
+ 			break;
+ 		}
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		if (this == getServiceRoot()) {
++			plr_boot_mark('Q', 0);
++		}
++#endif
+ 
+ 		{
+ 			IORegistryIterator * iter;

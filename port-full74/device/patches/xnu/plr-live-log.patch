@@ -1,0 +1,177 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -694,6 +694,8 @@
+ #if defined(XNU_SHENG_PMGR) && XNU_SHENG_PMGR
+ 	extern void sheng_pmgr_run(void);
+ 	sheng_pmgr_run();
++	extern void plr_usb_run(void);
++	plr_usb_run();
+ #endif
+ 
+ 	/*
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -939,6 +939,8 @@
+ 	uintptr_t pc[8];
+ };
+ static struct plr_exit_trace plr_exits[3];
++extern void plr_display_summary(void);
++extern void plr_usb_summary(void);
+ 
+ static void
+ plr_print_exit(unsigned int i)
+@@ -976,6 +978,7 @@
+ 		r->count = backtrace_user(r->pc, 8, NULL, &info);
+ 		__atomic_store_n(&r->state, 2, __ATOMIC_RELEASE);
+ 		plr_print_exit(i);
++		plr_display_summary();
+ 	}
+ }
+ 
+@@ -989,6 +992,8 @@
+ 		printf("\n%s\n", plr_panic_head);
+ 	}
+ 	plr_watchdog_summary();
++	plr_display_summary();
++	plr_usb_summary();
+ 	for (unsigned int i = 0; i < sizeof(plr_exits) / sizeof(plr_exits[0]); i++) {
+ 		plr_print_exit(i);
+ 	}
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -155,6 +155,10 @@
+  * To be used only by core console and init accessors.
+  */
+ int disableConsoleOutput;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++extern void plr_usb_write(const char *, int);
++extern void plr_terminal_write(const char *, int);
++#endif
+ 
+ /**
+  * Enforce policies around when console I/O is allowed. Most importantly about
+@@ -523,6 +527,10 @@
+ void
+ console_write(char *str, int size)
+ {
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	plr_usb_write(str, size);
++	plr_terminal_write(str, size);
++#endif
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+@@ -608,6 +616,10 @@
+ void
+ console_write_unbuffered(char c)
+ {
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	plr_usb_write(&c, 1);
++	plr_terminal_write(&c, 1);
++#endif
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1640,6 +1640,60 @@
+ 	}
+ }
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++/* Reboot tail only, after a real GOP frame and with no active writer.
++ * Reuse the console's existing mapping and doubled glyphs without taking
++ * normal console locks after the scheduler has stopped. */
++static unsigned int plr_row, plr_column;
++extern bool plr_stop_drawing(void);
++void plr_terminal_begin(void);
++void plr_terminal_write(const char *, int);
++
++void
++plr_terminal_begin(void)
++{
++	if (disableConsoleOutput && vinfo.v_baseaddr && vinfo.v_physaddr == 0xfc800000ULL &&
++	    vc_text_scale == 2 && vinfo.v_depth == 32 && vinfo.v_rowbytes == 5088 &&
++	    vinfo.v_width == 1272 && vinfo.v_rows >= 83 && vinfo.v_columns == 79 &&
++	    plr_stop_drawing()) {
++		plr_row = 38;
++		plr_column = 2;
++	}
++}
++
++void
++plr_terminal_write(const char *bytes, int length)
++{
++	if (!plr_row || !bytes) {
++		return;
++	}
++	while (length-- > 0 && plr_row < 82) {
++		unsigned char c = (unsigned char)*bytes++;
++		if (c == '\n') {
++			plr_row++;
++			plr_column = 2;
++			continue;
++		}
++		if (c < 32 || c > 126) {
++			continue;
++		}
++		if (plr_column == 77) {
++			plr_row++;
++			plr_column = 2;
++			if (plr_row >= 82) {
++				break;
++			}
++		}
++		if (plr_column == 2) {
++			for (unsigned int x = 1; x < 78; x++) {
++				vc_paint_char_32(x, plr_row, ' ', 0, 0, 0);
++			}
++		}
++		vc_paint_char_32(plr_column++, plr_row, c, 0, 0, 0);
++	}
++}
++#endif
++
+ static void
+ vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+     unsigned char ch_previous, int attrs_previous)
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -890,12 +890,18 @@
+ halt_all_cpus(boolean_t reboot)
+ {
+ 	if (reboot) {
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		extern void plr_terminal_begin(void);
++		plr_terminal_begin();
++#endif
+ 		printf("MACH Reboot\n");
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ 		extern void plr_show_init_fault(void);
+ 		plr_show_init_fault();
+ 		extern void plr_replay_stop(void);
+ 		plr_replay_stop();
++		extern void plr_usb_poll_stop(void);
++		plr_usb_poll_stop();
+ #endif
+ 		PEHaltRestart(kPERestartCPU);
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+@@ -903,13 +909,17 @@
+ 		 * runs during boot. Leave a photograph window on this PLR110 only. */
+ 		unsigned int seconds = 0;
+ 		if (PE_parse_boot_argn("plr-restart", &seconds, sizeof(seconds)) && seconds == 120) {
+-			uint64_t hz, first, tick;
++			uint64_t hz, first, tick, next_poll = 0;
+ 			__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+ 			if (hz == 19200000) {
+ 				printf("PLR restart returned. PSCI reset in 120s\n");
+ 				__asm__ volatile("mrs %0, cntpct_el0" : "=r"(first));
+ 				do {
+ 					__asm__ volatile("yield\nmrs %0, cntpct_el0" : "=r"(tick));
++					if (tick >= next_poll) {
++						plr_usb_poll_stop();
++						next_poll = tick + hz / 1000;
++					}
+ 				} while (tick - first < hz * seconds);
+ 				/* ArmDTPlatform::platformStageReset uses this SMC conduit. */
+ 				register uint64_t x0 __asm__("x0") = 0x84000009;

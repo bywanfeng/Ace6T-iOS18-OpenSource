@@ -1,0 +1,96 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -519,6 +519,51 @@
+ .endmacro
+ #endif
+ 
++// Same three 24x24 slots as DarwinBoot Entry.S. Cold boot only.
++// x20 still points at physical boot_args, translation is off. The two
++// call sites have dead x9..x15 and no stack requirement. Never write to
++// an arbitrary boot-supplied address or to an unrecognized display mode.
++.macro plr_boot_mark
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++    ldr x9, [x20, #0x28]
++    mov x10, #0xfc800000
++    cmp x9, x10
++    b.ne 9f
++    ldp x10, x11, [x20, #0x30]
++    cmp x10, #1
++    b.ne 9f
++    mov x12, #5088
++    cmp x11, x12
++    b.ne 9f
++    ldp x12, x13, [x20, #0x40]
++    cmp x12, #1272
++    b.ne 9f
++    cmp x13, #2800
++    b.ne 9f
++    ldr x14, [x20, #0x50]
++    cmp x14, #32
++    b.ne 9f
++    sub x13, x13, #48
++    sub x12, x12, #$0
++    madd x9, x13, x11, x9
++    add x9, x9, x12, lsl #2
++    mov w10, #$1
++    movk w10, #$2, lsl #16
++    mov x12, #24
++7:
++    mov x13, #96
++8:
++    subs x13, x13, #4
++    str w10, [x9, x13]
++    b.ne 8b
++    add x9, x9, x11
++    subs x12, x12, #1
++    b.ne 7b
++    dsb sy
++9:
++#endif
++.endmacro
++
+ /*
+  * _start_first_cpu
+  * Cold boot init routine.  Called from __start
+@@ -539,6 +584,7 @@
+ 	adrp	x0, EXT(LowExceptionVectorBase)@page
+ 	add		x0, x0, EXT(LowExceptionVectorBase)@pageoff
+ 	MSR_VBAR_EL1_X0
++    plr_boot_mark 84, 0xffff, 0xff00
+ 
+ 
+ 	// Get the kernel memory parameters from the boot args
+@@ -725,6 +771,7 @@
+ 	// the early debugger rather than corrupting memory or forging a map.
+ 	b Lbootstrap_tables_exhausted
+ Lbootstrap_tables_ready:
++    plr_boot_mark 48, 0xcc00, 0xffff
+ 	/* Ensure TTEs are visible */
+ 	dsb		ish
+ 
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -541,7 +541,22 @@
+ 	 */
+ 	check_for_panic_log();
+ 
+-	if (PE_state.video.v_display) {
++	/* Honor the existing verbose request on the PLR110 panel. Keep
++	 * v_display=1 for the GOP driver and let vcattach() replay msgbuf. */
++	int verbose = 0;
++	if (PE_state.video.v_display == 1 && PE_state.video.v_baseAddr == 0xfc800000ULL &&
++	    PE_state.video.v_width == 1272 && PE_state.video.v_height == 2800 &&
++	    PE_state.video.v_rowBytes == 5088 && PE_state.video.v_depth == 32 &&
++	    PE_parse_boot_argn("-v", &verbose, sizeof(verbose))) {
++		PE_initialize_console(&PE_state.video, kPETextMode);
++		/* kPETextMode alone leaves gc_enabled false until PE_init_iokit.
++		 * Reuse the pre-VM console and its built-in unbuffered font.
++		 * vcattach releases this acquisition and replays msgbuf later. */
++		PE_initialize_console(NULL, kPEAcquireScreen);
++		for (const char *p = "PLR110  XNU arm_init  MMU on\n"; *p; p++) {
++			console_write_unbuffered(*p);
++		}
++	} else if (PE_state.video.v_display) {
+ 		PE_initialize_console(&PE_state.video, kPEGraphicsMode);
+ 	} else {
+ 		PE_initialize_console(&PE_state.video, kPETextMode);

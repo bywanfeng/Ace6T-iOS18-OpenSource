@@ -1,0 +1,84 @@
+--- a/osfmk/vm/vm_dyld_pager.c
++++ b/osfmk/vm/vm_dyld_pager.c
+@@ -765,6 +765,9 @@
+ 		segEndAddress = segStartAddress + seg->page_count * seg->page_size;
+ 		if (segStartAddress <= userVA && userVA < segEndAddress) {
+ 			segInfo = seg;
++			if (seg->page_size > PAGE_SIZE && (userVA - segStartAddress) % seg->page_size) {
++				return KERN_INVALID_ARGUMENT;
++			}
+ 			pageIndex = (uint32_t)(userVA - segStartAddress) / seg->page_size;
+ 
+ 			/* ensure seg->size fits in link_info_size */
+@@ -855,6 +858,31 @@
+ }
+ 
+ /*
++ * Chain pages start relative to the Mach-O, whose load address and
++ * file slice can independently have 4K alignment. Restrict every read
++ * to one mapped range and retain the slid VA for pointer authentication.
++ */
++static bool
++plr_fixup_window(uint64_t image, uint64_t va, uint64_t off,
++    uint64_t map_va, uint64_t map_off, uint64_t size, uint32_t unit,
++    uint64_t *within)
++{
++	if (unit != 16384 || PAGE_SIZE != 4096 || va < image || va < map_va ||
++	    off < map_off || va - map_va != off - map_off ||
++	    ((image | va | off | map_va | map_off) & (PAGE_SIZE - 1)) ||
++	    size < unit || size > UINT64_MAX - map_off || size > UINT64_MAX - map_va) {
++		return false;
++	}
++	const uint64_t delta = (va - image) & (unit - 1);
++	const uint64_t rel = off - map_off;
++	if (rel < delta || rel - delta > size - unit) {
++		return false;
++	}
++	*within = delta;
++	return true;
++}
++
++/*
+  * Fault one backing page into a kernel buffer (mirrors shared_region_pager_peek).
+  * Used when the fixup page size exceeds PAGE_SIZE so the full fixup page can be assembled.
+  */
+@@ -1181,7 +1209,8 @@
+ 		for (r = 0; r < pager->dyld_num_range; ++r) {
+ 			vm_offset_t o = offset + cur_offset;
+ 			if (pager->dyld_file_offset[r] <= o &&
+-			    o < pager->dyld_file_offset[r] + pager->dyld_size[r]) {
++			    o - pager->dyld_file_offset[r] < pager->dyld_size[r] &&
++			    o - pager->dyld_file_offset[r] <= UINT64_MAX - pager->dyld_address[r]) {
+ 				userVA = pager->dyld_address[r] + (o - pager->dyld_file_offset[r]);
+ 				break;
+ 			}
+@@ -1197,14 +1226,22 @@
+ 				panic("%s(): Range not found for offset 0x%llx", __func__, (long long)cur_offset);
+ 			}
+ 			retval = KERN_FAILURE;
+-		} else if (mwli_page_size > PAGE_SIZE && ((userVA ^ (offset + cur_offset)) & (mwli_page_size - 1))) {
+-			retval = KERN_INVALID_ARGUMENT;
+ 		} else if (mwli_page_size > PAGE_SIZE) {
+-			/* Assemble the whole fixup page, apply the chain once, copy out the requested part. */
+-			vm_object_offset_t page_off = offset + cur_offset;
+-			vm_object_offset_t base_off = page_off & ~(vm_object_offset_t)(mwli_page_size - 1);
+-			uint32_t part = (uint32_t)((page_off - base_off) / PAGE_SIZE);
+-			uint64_t base_userVA = userVA - (uint64_t)(page_off - base_off);
++			const vm_object_offset_t page_off = offset + cur_offset;
++			uint64_t within;
++			if (!plr_fixup_window(hdr->mwli_image_address, userVA, page_off,
++			    pager->dyld_address[r], pager->dyld_file_offset[r],
++			    pager->dyld_size[r], mwli_page_size, &within)) {
++				printf("PLR dyld range rejected va=%llx image=%llx off=%llx map=%llx/%llx size=%llx\n",
++				    userVA, (uint64_t)hdr->mwli_image_address, (uint64_t)page_off,
++				    (uint64_t)pager->dyld_address[r], (uint64_t)pager->dyld_file_offset[r],
++				    (uint64_t)pager->dyld_size[r]);
++				retval = KERN_INVALID_ARGUMENT;
++				break;
++			}
++			const vm_object_offset_t base_off = page_off - within;
++			const uint32_t part = (uint32_t)(within / PAGE_SIZE);
++			const uint64_t base_userVA = userVA - within;
+ 
+ 			/* The current page is already copied into the UPL. */
+ 			bcopy((const char *)dst_vaddr, (char *)fixup_buffer + (vm_offset_t)part * PAGE_SIZE, PAGE_SIZE);

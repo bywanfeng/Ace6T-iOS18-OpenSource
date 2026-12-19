@@ -1,0 +1,278 @@
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -2133,7 +2133,9 @@
+ 	}
+ 
+ 	/* some older devs have s/w page size > h/w page size, no need to support them */
+-	if (info_hdr->mwli_page_size != PAGE_SIZE) {
++	if (info_hdr->mwli_page_size != PAGE_SIZE &&
++	    !(PAGE_SIZE == 4096 && info_hdr->mwli_page_size == 16384 &&
++	    info_hdr->mwli_pointer_format == DYLD_CHAINED_PTR_ARM64E_USERLAND24)) {
+ 		/* no printf, since this is expected on some devices */
+ 		kr = KERN_INVALID_ARGUMENT;
+ 		goto done;
+--- a/osfmk/vm/vm_dyld_pager.c
++++ b/osfmk/vm/vm_dyld_pager.c
+@@ -335,7 +335,7 @@
+ 			uint64_t high8  = (value >> 36) & 0xFF;
+ 			*chain = target + targetAdjust + (high8 << 56);
+ 		}
+-		if (delta * 4 >= PAGE_SIZE) {
++		if (delta * 4 >= segInfo->page_size) {
+ 			ktriage_record(thread_tid(current_thread()), KDBG_TRIAGE_EVENTID(KDBG_TRIAGE_SUBSYS_DYLD_PAGER, KDBG_TRIAGE_RESERVED, KDBG_TRIAGE_DYLD_PAGER_DELTA_TOO_LARGE), (uintptr_t)userVA);
+ 			printf("%s(): delta offset > page size %lld\n", __func__, delta * 4);
+ 			if (panic_on_dyld_issue) {
+@@ -751,11 +751,21 @@
+ 			return KERN_FAILURE;
+ 		}
+ 
++		if (!startsInfo->seg_info_offset[segIndex]) {
++			continue;
++		}
++		if (seg->page_size != hdr->mwli_page_size || seg->page_size != end_contents - contents ||
++		    seg->segment_offset > UINT64_MAX - hdr->mwli_image_address) {
++			return KERN_FAILURE;
++		}
+ 		segStartAddress = hdr->mwli_image_address + seg->segment_offset;
++		if (segStartAddress > UINT64_MAX - (uint64_t)seg->page_count * seg->page_size) {
++			return KERN_FAILURE;
++		}
+ 		segEndAddress = segStartAddress + seg->page_count * seg->page_size;
+ 		if (segStartAddress <= userVA && userVA < segEndAddress) {
+ 			segInfo = seg;
+-			pageIndex = (uint32_t)(userVA - segStartAddress) / PAGE_SIZE;
++			pageIndex = (uint32_t)(userVA - segStartAddress) / seg->page_size;
+ 
+ 			/* ensure seg->size fits in link_info_size */
+ 			if ((uintptr_t)seg + seg->size > (uintptr_t)link_info + link_info_size) {
+@@ -783,7 +793,7 @@
+ 				}
+ 				return KERN_FAILURE;
+ 			}
+-			if (pageIndex >= seg->page_count) {
++			if ((uintptr_t)&seg->page_start[seg->page_count] > (uintptr_t)seg + seg->size || pageIndex >= seg->page_count) {
+ 				ktriage_record(thread_tid(current_thread()), KDBG_TRIAGE_EVENTID(KDBG_TRIAGE_SUBSYS_DYLD_PAGER, KDBG_TRIAGE_RESERVED, KDBG_TRIAGE_DYLD_PAGER_SEG_PAGE_CNT_OUT_OF_RANGE), (uintptr_t)userVA);
+ 				printf("%s(): seg->page_count too small\n", __func__);
+ 				if (panic_on_dyld_issue) {
+@@ -845,6 +855,72 @@
+ }
+ 
+ /*
++ * Fault one backing page into a kernel buffer (mirrors shared_region_pager_peek).
++ * Used when the fixup page size exceeds PAGE_SIZE so the full fixup page can be assembled.
++ */
++static kern_return_t
++dyld_pager_peek(
++	vm_object_t                    object,
++	vm_object_offset_t             backing_offset,
++	void                           *buffer,
++	struct vm_object_fault_info    *fault_info)
++{
++	vm_page_t page, top_page = VM_PAGE_NULL;
++	vm_prot_t prot;
++	kern_return_t error_code;
++	vm_fault_return_t vmfr;
++	/* The caller's fault_info may have been mutated by the page's own fault (shadow offset); fault the peeked page at its own range. */
++	struct vm_object_fault_info local_fault = *fault_info;
++	local_fault.lo_offset = backing_offset;
++	local_fault.hi_offset = backing_offset + PAGE_SIZE;
++
++retry:
++	vm_object_lock(object);
++	vm_object_paging_begin(object);
++	error_code = 0;
++	prot = VM_PROT_READ;
++	page = VM_PAGE_NULL;
++	vmfr = vm_fault_page(object, backing_offset, VM_PROT_READ, FALSE, FALSE, &prot, &page, &top_page, NULL,
++	    &error_code, FALSE, &local_fault);
++	switch (vmfr) {
++	case VM_FAULT_SUCCESS:
++		break;
++	case VM_FAULT_RETRY:
++		goto retry;
++	case VM_FAULT_MEMORY_SHORTAGE:
++		if (vm_page_wait(local_fault.interruptible)) {
++			goto retry;
++		}
++		return KERN_RESOURCE_SHORTAGE;
++	case VM_FAULT_SUCCESS_NO_VM_PAGE:
++		vm_object_paging_end(object);
++		vm_object_unlock(object);
++		return KERN_MEMORY_ERROR;
++	default:
++		return KERN_MEMORY_ERROR;
++	}
++	vm_object_t page_object = VM_PAGE_OBJECT(page);
++	const void *source = (const void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT);
++	if (page_object->code_signed) {
++		vm_page_validate_cs_mapped(page, PAGE_SIZE, 0, source);
++	}
++	const bool tainted = page->vmp_cs_tainted;
++	if (!tainted) {
++		bcopy(source, buffer, PAGE_SIZE);
++	}
++	vm_page_wakeup_done(page_object, page);
++	vm_object_paging_end(page_object);
++	vm_object_unlock(page_object);
++	if (top_page != VM_PAGE_NULL) {
++		vm_object_lock(object);
++		VM_PAGE_FREE(top_page);
++		vm_object_paging_end(object);
++		vm_object_unlock(object);
++	}
++	return tainted ? KERN_CODESIGN_ERROR : KERN_SUCCESS;
++}
++
++/*
+  * dyld_pager_data_request()
+  *
+  * Handles page-in requests from VM.
+@@ -881,6 +957,10 @@
+ 	struct mwl_info_hdr     *hdr;
+ 	uint32_t                r;
+ 	uint64_t                userVA;
++	uint32_t                mwli_page_size;
++	void                   *fixup_buffer = NULL;
++	void                   *fixup_alloc = NULL;
++	uint32_t                i;
+ 
+ 	fault_info.stealth = TRUE;
+ 	fault_info.io_sync = FALSE;
+@@ -893,6 +973,10 @@
+ 	assert(os_ref_get_count_raw(&pager->dyld_ref_count) > 1); /* pager is alive */
+ 	assert(pager->dyld_is_mapped); /* pager is mapped */
+ 	hdr = (struct mwl_info_hdr *)pager->dyld_link_info;
++	mwli_page_size = hdr->mwli_page_size;
++	if (mwli_page_size != PAGE_SIZE && !(PAGE_SIZE == 4096 && mwli_page_size == 16384)) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 
+ 	/*
+ 	 * Gather in a UPL all the VM pages requested by VM.
+@@ -930,6 +1014,20 @@
+ 	src_top_object = pager->dyld_backing_object;
+ 	assert(src_top_object != VM_OBJECT_NULL);
+ 	vm_object_reference(src_top_object); /* keep the source object alive */
++
++	/*
++	 * 16 KiB fixup pages on a 4 KiB kernel: assemble the whole fixup page in a scratch
++	 * buffer, apply the chain once, then copy out the requested 4 KiB part.
++	 */
++	if (mwli_page_size > PAGE_SIZE) {
++		/* The chain walk finds page boundaries from the buffer address, so align it to the fixup page size. */
++		fixup_alloc = kalloc_data(2 * (vm_size_t)mwli_page_size, Z_WAITOK);
++		if (fixup_alloc == NULL) {
++			retval = KERN_RESOURCE_SHORTAGE;
++			goto done;
++		}
++		fixup_buffer = (void *)(((uintptr_t)fixup_alloc + mwli_page_size - 1) & ~((uintptr_t)mwli_page_size - 1));
++	}
+ 
+ 	/*
+ 	 * Fill in the contents of the pages requested by VM.
+@@ -1052,6 +1150,30 @@
+ 		 */
+ 		bcopy((const char *)src_vaddr, (char *)dst_vaddr, PAGE_SIZE);
+ 
++		/* Release the busy source before faulting siblings. Concurrent faults on
++		 * parts of the same chain must never wait for one another. */
++		assert(VM_PAGE_OBJECT(src_page) == src_page_object);
++		assert(src_page->vmp_busy);
++		assert(src_page_object->paging_in_progress > 0);
++		vm_object_lock(src_page_object);
++
++		/*
++		 * Cleanup the result of vm_fault_page() of the source page.
++		 */
++		vm_page_wakeup_done(src_top_object, src_page);
++		src_page = VM_PAGE_NULL;
++		vm_object_paging_end(src_page_object);
++		vm_object_unlock(src_page_object);
++
++		if (top_page != VM_PAGE_NULL) {
++			assert(VM_PAGE_OBJECT(top_page) == src_top_object);
++			vm_object_lock(src_top_object);
++			VM_PAGE_FREE(top_page);
++			vm_object_paging_end(src_top_object);
++			vm_object_unlock(src_top_object);
++		}
++
++
+ 		/*
+ 		 * Figure out what the original user virtual address was, based on the offset.
+ 		 */
+@@ -1075,6 +1197,36 @@
+ 				panic("%s(): Range not found for offset 0x%llx", __func__, (long long)cur_offset);
+ 			}
+ 			retval = KERN_FAILURE;
++		} else if (mwli_page_size > PAGE_SIZE && ((userVA ^ (offset + cur_offset)) & (mwli_page_size - 1))) {
++			retval = KERN_INVALID_ARGUMENT;
++		} else if (mwli_page_size > PAGE_SIZE) {
++			/* Assemble the whole fixup page, apply the chain once, copy out the requested part. */
++			vm_object_offset_t page_off = offset + cur_offset;
++			vm_object_offset_t base_off = page_off & ~(vm_object_offset_t)(mwli_page_size - 1);
++			uint32_t part = (uint32_t)((page_off - base_off) / PAGE_SIZE);
++			uint64_t base_userVA = userVA - (uint64_t)(page_off - base_off);
++
++			/* The current page is already copied into the UPL. */
++			bcopy((const char *)dst_vaddr, (char *)fixup_buffer + (vm_offset_t)part * PAGE_SIZE, PAGE_SIZE);
++			retval = KERN_SUCCESS;
++			for (i = 0; i < mwli_page_size / PAGE_SIZE; ++i) {
++				if (i == part) {
++					continue;
++				}
++				kr = dyld_pager_peek(src_top_object, base_off + (vm_object_offset_t)i * PAGE_SIZE,
++				    (char *)fixup_buffer + (vm_offset_t)i * PAGE_SIZE, &fault_info);
++				if (kr != KERN_SUCCESS) {
++					retval = kr;
++					break;
++				}
++			}
++			if (retval == KERN_SUCCESS) {
++				if (fixup_page((vm_offset_t)fixup_buffer, (vm_offset_t)fixup_buffer + mwli_page_size, base_userVA, pager) != KERN_SUCCESS) {
++					retval = KERN_FAILURE;
++				} else {
++					bcopy((const char *)fixup_buffer + (vm_offset_t)part * PAGE_SIZE, (char *)dst_vaddr, PAGE_SIZE);
++				}
++			}
+ 		} else if (fixup_page(dst_vaddr, dst_vaddr + PAGE_SIZE, userVA, pager) != KERN_SUCCESS) {
+ 			/* KDBG / printf was done under fixup_page() */
+ 			retval = KERN_FAILURE;
+@@ -1086,25 +1238,8 @@
+ 			}
+ 		}
+ 
+-		assert(VM_PAGE_OBJECT(src_page) == src_page_object);
+-		assert(src_page->vmp_busy);
+-		assert(src_page_object->paging_in_progress > 0);
+-		vm_object_lock(src_page_object);
+-
+-		/*
+-		 * Cleanup the result of vm_fault_page() of the source page.
+-		 */
+-		vm_page_wakeup_done(src_top_object, src_page);
+-		src_page = VM_PAGE_NULL;
+-		vm_object_paging_end(src_page_object);
+-		vm_object_unlock(src_page_object);
+-
+-		if (top_page != VM_PAGE_NULL) {
+-			assert(VM_PAGE_OBJECT(top_page) == src_top_object);
+-			vm_object_lock(src_top_object);
+-			VM_PAGE_FREE(top_page);
+-			vm_object_paging_end(src_top_object);
+-			vm_object_unlock(src_top_object);
++		if (retval != KERN_SUCCESS) {
++			break;
+ 		}
+ 	}
+ 
+@@ -1140,6 +1275,9 @@
+ 	}
+ 	if (src_top_object != VM_OBJECT_NULL) {
+ 		vm_object_deallocate(src_top_object);
++	}
++	if (fixup_alloc != NULL) {
++		kfree_data(fixup_alloc, 2 * (vm_size_t)mwli_page_size);
+ 	}
+ 	return retval;
+ }

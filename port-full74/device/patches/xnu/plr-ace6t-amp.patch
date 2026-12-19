@@ -1,0 +1,12 @@
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -6,7 +6,8 @@
+ #define _PEXPERT_ARM_BCM2837_H
+ 
+ #define NO_MONITOR 1
+-#define NO_ECORE 1
++/* SM8845 has six efficiency-policy cores and two performance-policy cores. */
++#define __ARM_AMP__ 1
+ 
+ #define BCM2837
+ #define ARM_ARCH_TIMER

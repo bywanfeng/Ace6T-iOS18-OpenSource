@@ -1,0 +1,18 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1129,7 +1129,14 @@
+ 	arm_vm_page_granular_helper(start, align_start, start, pa_offset, pte_prot_APX, pte_prot_XN, granule, guarded, deferred_ttep_pair, deferred_tte_pair);
+ 
+ 	while ((_end - align_start) >= ARM_TT_L2_SIZE) {
+-		if (!(granule & ARM64_GRANULE_ALLOW_BLOCK)) {
++		/*
++		 * Fileset header ranges can contain a separately protected native
++		 * DATA_CONST segment.  Keep its existing L3 table when tightening
++		 * the covering range: replacing it with an L2 block here would
++		 * require splitting a live block at the later DATA_CONST lockdown.
++		 */
++		if (!(granule & ARM64_GRANULE_ALLOW_BLOCK) ||
++		    (kva_active && ((*arm_kva_to_tte(align_start) & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_TABLE))) {
+ 			arm_vm_page_granular_helper(align_start, align_start + ARM_TT_L2_SIZE, align_start + 1, pa_offset,
+ 			    pte_prot_APX, pte_prot_XN, granule, guarded, deferred_ttep_pair, deferred_tte_pair);
+ 		} else {

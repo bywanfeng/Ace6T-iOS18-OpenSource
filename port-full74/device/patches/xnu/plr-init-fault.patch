@@ -1,0 +1,163 @@
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -108,7 +108,14 @@
+ static void
+ check_for_panic_log(void)
+ {
+-#ifdef PLATFORM_PANIC_LOG_PADDR
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* PLR110 boots without iBoot PRAM. Keep the native panic header and
++	 * text together in kernel-owned RAM, never in a physical carveout. */
++	static uint8_t plr_panic_log[256 * 1024] __attribute__((aligned(4096)));
++	gPanicBase = (vm_offset_t)(uintptr_t)plr_panic_log;
++	gPanicSize = sizeof(plr_panic_log);
++	panic_text_len = gPanicSize - sizeof(struct embedded_panic_header);
++#elif defined(PLATFORM_PANIC_LOG_PADDR)
+ 	gPanicBase = ml_io_map_wcomb(PLATFORM_PANIC_LOG_PADDR, PLATFORM_PANIC_LOG_SIZE);
+ 	panic_text_len = PLATFORM_PANIC_LOG_SIZE - sizeof(struct embedded_panic_header);
+ 	gPanicSize = PLATFORM_PANIC_LOG_SIZE;
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -94,6 +94,9 @@
+ #include <string.h>
+ 
+ #include <pexpert/pexpert.h>
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++#include <arm/thread.h>
++#endif
+ 
+ #include <os/log.h>
+ #include <os/system_event_log.h>
+@@ -917,6 +920,30 @@
+  *		KERN_SUCCESS if exception is handled by any of the handlers.
+  */
+ int debug4k_panic_on_exception = 0;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++/* The panel scrolls during panic. Repeat the first early user fault on
++ * the last screen, without a user-memory walk or any persistent writes. */
++uint64_t plr_init_mh, plr_dyld_mh, plr_cache_base, plr_cache_slide;
++static struct {
++	uint64_t pc, lr, far, esr, code, subcode;
++	uint32_t type, t0sz, pid;
++} plr_first_fault;
++static unsigned int plr_init_state;
++void plr_show_init_fault(void);
++void
++plr_show_init_fault(void)
++{
++	if (__atomic_load_n(&plr_init_state, __ATOMIC_ACQUIRE) != 2) {
++		return;
++	}
++	printf("PLR PID%u exc=%x code=%llx sub=%llx T0SZ=%u\n", plr_first_fault.pid,
++	    plr_first_fault.type, plr_first_fault.code, plr_first_fault.subcode, plr_first_fault.t0sz);
++	printf("PLR PC=%llx LR=%llx FAR=%llx ESR=%llx\n",
++	    plr_first_fault.pc, plr_first_fault.lr, plr_first_fault.far, plr_first_fault.esr);
++	printf("PLR PID1 launchd=%llx dyld=%llx cache=%llx slide=%llx\n",
++	    plr_init_mh, plr_dyld_mh, plr_cache_base, plr_cache_slide);
++}
++#endif
+ kern_return_t
+ exception_triage(
+ 	exception_type_t        exception,
+@@ -927,6 +954,28 @@
+ 	task_t   task   = current_task();
+ 
+ 	assert(codeCnt > 0);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++#ifdef MACH_BSD
++	if (get_bsdtask_info(task) && proc_pid(get_bsdtask_info(task)) > 0 && proc_pid(get_bsdtask_info(task)) <= 32 &&
++	    (exception & ~(EXC_PTRAUTH_BIT | EXC_MAY_BE_UNRECOVERABLE_BIT)) == EXC_BAD_ACCESS) {
++		arm_saved_state_t *ss = find_user_regs(thread);
++		unsigned int empty = 0;
++		if (ss && __atomic_compare_exchange_n(&plr_init_state, &empty, 1, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++			plr_first_fault.type = (uint32_t)exception;
++			plr_first_fault.pid = (uint32_t)proc_pid(get_bsdtask_info(task));
++			plr_first_fault.code = codeCnt > 0 ? code[0] : 0;
++			plr_first_fault.subcode = codeCnt > 1 ? code[1] : 0;
++			plr_first_fault.pc = get_saved_state_pc(ss);
++			plr_first_fault.lr = get_saved_state_lr(ss);
++			plr_first_fault.far = get_saved_state_far(ss);
++			plr_first_fault.esr = get_saved_state_esr(ss);
++			plr_first_fault.t0sz = __builtin_arm_rsr64("TCR_EL1") & 63;
++			__atomic_store_n(&plr_init_state, 2, __ATOMIC_RELEASE);
++			plr_show_init_fault();
++		}
++	}
++#endif
++#endif
+ 
+ 	if (VM_MAP_PAGE_SIZE(task->map) < PAGE_SIZE) {
+ 		DEBUG4K_EXC("thread %p task %p map %p exception %d codes 0x%llx 0x%llx\n",
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -3007,6 +3007,14 @@
+ 		result->validentry = myresult->validentry;
+ 		result->all_image_info_addr = myresult->all_image_info_addr;
+ 		result->all_image_info_size = myresult->all_image_info_size;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		if (proc_getpid(vfs_context_proc(imgp->ip_vfs_context)) == 1) {
++			extern uint64_t plr_init_mh, plr_dyld_mh;
++			plr_init_mh = result->mach_header;
++			plr_dyld_mh = myresult->mach_header;
++			printf("PLR PID1 launchd=%llx dyld=%llx\n", plr_init_mh, plr_dyld_mh);
++		}
++#endif
+ 		if (!myresult->platform_binary) {
+ 			result->csflags &= ~CS_NO_UNTRUSTED_HELPERS;
+ 		}
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -2003,6 +2003,14 @@
+ 	}
+ 
+ 	kr = _shared_region_map_and_slide(p, files_count, shared_files, mappings_count, mappings);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	if (kr == KERN_SUCCESS && mappings_count && proc_getpid(p) == 1) {
++		extern uint64_t plr_cache_base, plr_cache_slide;
++		plr_cache_base = mappings[0].sms_address;
++		plr_cache_slide = slide_amount;
++		printf("PLR PID1 cache=%llx slide=%llx\n", plr_cache_base, plr_cache_slide);
++	}
++#endif
+ done:
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+ 	if (proc_getpid(p) == 1) {
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -891,6 +891,10 @@
+ {
+ 	if (reboot) {
+ 		printf("MACH Reboot\n");
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		extern void plr_show_init_fault(void);
++		plr_show_init_fault();
++#endif
+ 		PEHaltRestart(kPERestartCPU);
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+ 		/* The platform returned from a terminal restart request. No timer
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -931,6 +931,11 @@
+ 				}
+ 				kr = shared_region_pager_slide_part(pager, dst_vaddr, offset_in_backing_object, slide_start_address, &fault_info);
+ 				if (kr != KERN_SUCCESS) {
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++					printf("PLR cache slide kr=%d ver=%u offset=%llx\n", kr,
++					    pager->srp_slide_info->si_slide_info_entry->version,
++					    (uint64_t)offset_in_backing_object);
++#endif
+ 					if (panic_on_dyld_issue) {
+ 						panic("%s(): shared region 4 KiB part slide error %d", __func__, kr);
+ 					}
+--- a/osfmk/vm/vm_dyld_pager.c
++++ b/osfmk/vm/vm_dyld_pager.c
+@@ -1233,6 +1233,9 @@
+ 		}
+ 		if (retval != KERN_SUCCESS) {
+ 			ktriage_record(thread_tid(current_thread()), KDBG_TRIAGE_EVENTID(KDBG_TRIAGE_SUBSYS_DYLD_PAGER, KDBG_TRIAGE_RESERVED, KDBG_TRIAGE_DYLD_PAGER_SLIDE_ERROR), userVA);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++			printf("PLR dyld fixup kr=%d va=%llx page=%u\n", retval, (uint64_t)userVA, (unsigned)mwli_page_size);
++#endif
+ 			if (panic_on_dyld_issue) {
+ 				panic("%s(): dyld pager slide error %d at 0x%llx", __func__, retval, (uint64_t)userVA);
+ 			}

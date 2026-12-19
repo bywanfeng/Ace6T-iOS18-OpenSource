@@ -1,0 +1,96 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1648,7 +1648,8 @@
+ {
+ 	return disableConsoleOutput && vinfo.v_baseaddr && vinfo.v_physaddr == 0xfc800000ULL &&
+ 	       vc_text_scale == 2 && vinfo.v_depth == 32 && vinfo.v_rowbytes == 5088 &&
+-	       vinfo.v_width == 1272 && vinfo.v_rows >= 83 && vinfo.v_columns == 79;
++	       vinfo.v_width == 1272 && (vinfo.v_height == 2656 || vinfo.v_height == 2800) &&
++	       vinfo.v_rows >= 83 && vinfo.v_columns == 79;
+ }
+ 
+ extern unsigned int plr_sb_kills;
+@@ -1658,32 +1659,54 @@
+ extern unsigned int plr_usb_progress(unsigned int *, unsigned int *);
+ void plr_boot_progress(unsigned int, unsigned int);
+ 
+-/* Called only by the existing PID 1 sampler. Never wait on the USB worker
+- * or claim the scanout lease. A new presentation replaces the entire row. */
++extern unsigned int plr_frame_progress(unsigned int *);
++extern unsigned int plr_queue_progress(unsigned int *, unsigned int *);
++void plr_frame_overlay(void);
++
++/* One line on the validated, single-CPU boot scanout. The sampler publishes
++ * an immutable copy per interval. A frame writer never waits for the sampler,
++ * calls printf or accesses USB. The next normal frame after T300 clears it. */
++static char plr_overlay[72];
++
++void
++plr_frame_overlay(void)
++{
++	char line[sizeof(plr_overlay)];
++	if (plr_row || !plr_console_ready() || ml_get_cpu_count() != 1) {
++		return;
++	}
++	mp_disable_preemption();
++	memcpy(line, plr_overlay, sizeof(line));
++	mp_enable_preemption();
++	for (unsigned int i = 0; i < sizeof(line) - 1 && line[i]; i++) {
++		vc_paint_char_32(4 + i, 76, line[i], 0, 0, 0);
++	}
++}
++
+ void
+ plr_boot_progress(unsigned int sec, unsigned int calls)
+ {
+-	static unsigned int previous, unchanged_since;
+-	unsigned int entered, returned, polls, error;
++	unsigned int entered, returned, polls, error, busy, submitted, failed;
+ 	unsigned int ticks = plr_watchdog_progress(&entered, &returned);
+ 	unsigned int usb = plr_usb_progress(&polls, &error);
+ 	unsigned int kills = __atomic_load_n(&plr_sb_kills, __ATOMIC_RELAXED);
+-	unsigned int frame = plr_idle_frame();
+-	bool stable = frame && frame == previous;
+-	if (!stable) {
+-		unchanged_since = sec;
+-	}
+-	bool early_stall = frame <= 3 && sec - unchanged_since >= 15;
+-	previous = frame;
+-	char line[72];
+-	int len = snprintf(line, sizeof(line), "T%u P%u F%u K%u W%u I%u/%u U%u.%u E%u",
+-	    sec, calls, frame, kills, ticks, entered, returned, usb, polls, error);
+-
+-	if (stable && (kills || usb == 3 || early_stall) && ml_get_cpu_count() == 1 && len > 0 &&
+-	    (size_t)len < sizeof(line)) {
+-		/* One glyph per critical section on this single-CPU profile.
+-		 * Abort on any frame change, active copy or terminal takeover. */
+-		for (unsigned int x = 0; x < sizeof(line) - 1; x++) {
++	unsigned int frame = plr_frame_progress(&busy);
++	unsigned int retired = plr_queue_progress(&submitted, &failed);
++	char line[sizeof(plr_overlay)] = { 0 };
++	int len = snprintf(line, sizeof(line), "T%u P%u F%u B%u R%u K%u W%u I%u/%u U%u.%u E%u",
++	    sec, calls, frame, busy, retired, kills, ticks, entered, returned, usb, polls, error);
++
++	if (ml_get_cpu_count() == 1 && len > 0 && (size_t)len < sizeof(line)) {
++		mp_disable_preemption();
++		if (sec < 300) {
++			memcpy(plr_overlay, line, sizeof(line));
++		} else {
++			plr_overlay[0] = 0;
++		}
++		mp_enable_preemption();
++		/* If the last frame is static, refresh it here. An in-flight
++		 * present will paint the line itself under its existing lease. */
++		for (unsigned int x = 0; frame && !busy && x < sizeof(line) - 1; x++) {
+ 			mp_disable_preemption();
+ 			if (plr_row || !plr_console_ready() || plr_idle_frame() != frame) {
+ 				mp_enable_preemption();
+@@ -1694,7 +1717,7 @@
+ 		}
+ 	}
+ 	if (usb == 2) {
+-		printf("PLR progress %s\n", line);
++		printf("PLR progress %s S%u X%u\n", line, submitted, failed);
+ 	}
+ }
+ 

@@ -1,0 +1,117 @@
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -316,6 +316,12 @@
+ 	*info = rtclock_timebase_const;
+ }
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++extern void plr_irq_mark(void);
++extern volatile uint64_t plr_irq_due, plr_idle_kept;
++volatile uint64_t plr_irq_due, plr_idle_kept;
++#endif
++
+ /*
+  * Real-time clock device interrupt.
+  */
+@@ -367,6 +373,15 @@
+ 
+ 	/* call the generic etimer */
+ 	timer_intr(user_mode, pc);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* After normal timer processing, once per second at most. Armed by
++	 * the single-CPU display sampler, independent of its next wakeup. */
++	uint64_t due = plr_irq_due;
++	if (__improbable(due && abstime >= due)) {
++		plr_irq_due = abstime + rtclock_sec_divisor;
++		plr_irq_mark();
++	}
++#endif
+ }
+ 
+ static int
+@@ -424,6 +439,14 @@
+ 		return FALSE;
+ 	}
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	/* Nuwa xnu-11417 arm64-hotpath-cache-idle, 3a90d559. ArmCpu
++	 * registers zero powergate latency. Leave the armed pop intact. */
++	if (cdp->cpu_idle_latency == 0x0ULL) {
++		plr_idle_kept++;
++		return TRUE;
++	}
++#endif
+ 	time = cdp->rtcPop - cdp->cpu_idle_latency;
+ 
+ 	delay_time = deadline_to_decrementer(time, current_time);
+@@ -443,6 +466,11 @@
+ 	cpu_data_t * cdp;
+ 
+ 	cdp = getCpuDatap();
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	if (wfi && cdp->cpu_idle_pop == 0x0ULL) {
++		return;
++	}
++#endif
+ 	cdp->cpu_idle_pop = 0x0ULL;
+ 
+ 	/*
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1665,6 +1665,34 @@
+ extern volatile uint64_t armcpu_timer_interrupts;
+ extern void plr_boot_sample(unsigned int, unsigned int);
+ void plr_sleep_mark(void);
++extern volatile uint64_t plr_irq_due, plr_idle_kept;
++extern volatile uint32_t armcpu_irq_drain_most;
++void plr_irq_mark(void);
++
++/* PPI 27 witness above the normal line. No console API, shared glyph
++ * scratch, mapping, locking or log output in interrupt context. Only the
++ * validated single-CPU boot console, and never during a frame copy. */
++void
++plr_irq_mark(void)
++{
++	static unsigned int digit;
++	if (plr_row || !plr_console_ready() || !plr_idle_frame()) {
++		return;
++	}
++	digit = (digit + 1) % 10;
++	for (unsigned int n = 0; n < 2; ++n) {
++		unsigned int ch = n ? '0' + digit : 'H';
++		const unsigned char *glyph = iso_font + ch * ISO_CHAR_HEIGHT;
++		uintptr_t base = vinfo.v_baseaddr + 75 * VC_CELL_HEIGHT * vinfo.v_rowbytes +
++		    (4 + n) * VC_CELL_WIDTH * 4;
++		for (unsigned int y = 0; y < ISO_CHAR_HEIGHT; y++) {
++			uint32_t *dst = (uint32_t *)(base + y * 2 * vinfo.v_rowbytes);
++			for (unsigned int x = 0; x < ISO_CHAR_WIDTH; x++) {
++				vc_store_pixel_32(dst + 2 * x, glyph[y] & (1u << x) ? vc_color_fore : vc_color_back);
++			}
++		}
++	}
++}
+ 
+ /* Confirm the sleep path before console suspension. No console lock, USB,
+  * wait or takeover of an active frame. A normal present erases this mark. */
+@@ -1729,7 +1757,11 @@
+ 		mp_disable_preemption();
+ 		if (sec < 300) {
+ 			memcpy(plr_overlay, line, sizeof(line));
++			if (!plr_irq_due) {
++				plr_irq_due = 1;
++			}
+ 		} else {
++			plr_irq_due = 0;
+ 			plr_overlay[0] = 0;
+ 		}
+ 		mp_enable_preemption();
+@@ -1746,7 +1778,8 @@
+ 		}
+ 	}
+ 	if (usb == 2) {
+-		printf("PLR progress %s S%u X%u\n", line, submitted, failed);
++		printf("PLR progress %s S%u X%u idle=%llu drain=%u\n", line, submitted, failed,
++		    plr_idle_kept, armcpu_irq_drain_most);
+ 		plr_boot_sample(sec, frame);
+ 	}
+ }

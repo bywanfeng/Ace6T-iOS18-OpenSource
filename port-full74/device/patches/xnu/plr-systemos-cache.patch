@@ -1,0 +1,170 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -4800,6 +4800,12 @@
+ 	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+ 	if (!error && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
+ 		proc_knote(p, NOTE_EXEC);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++		if (proc_getpid(p) <= 32 || !strcmp(p->p_comm, "SpringBoard") ||
++		    !strcmp(p->p_comm, "backboardd")) {
++			printf("PLR exec %d %s\n", proc_getpid(p), p->p_comm);
++		}
++#endif
+ 	}
+ 
+ 	if (imgp != NULL) {
+@@ -5406,6 +5412,12 @@
+ 	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+ 	if (exec_done && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
+ 		proc_knote(p, NOTE_EXEC);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++		if (proc_getpid(p) <= 32 || !strcmp(p->p_comm, "SpringBoard") ||
++		    !strcmp(p->p_comm, "backboardd")) {
++			printf("PLR exec %d %s\n", proc_getpid(p), p->p_comm);
++		}
++#endif
+ 	}
+ 
+ 	if (imgp->ip_vp != NULLVP) {
+@@ -7253,6 +7265,42 @@
+ 	return error;
+ }
+ 
++/* D74AP 22G100. nuwa offline-owner-systemos-mount uses bit 3
++ * for a verified, already mounted SystemOS. Never select this path
++ * based on a boot argument, a filesystem name or a UUID alone. */
++extern void commpage_update_dyld_flags(uint64_t);
++static int
++plr_cache_on_union(proc_t p, dev_t expected)
++{
++	static const char path[] = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e";
++	static const uint8_t uuid[16] = { 0xf4, 0x39, 0x6c, 0x50, 0x37, 0x79, 0x36, 0x62, 0xaf, 0xfa, 0x0d, 0x6f, 0xa3, 0xe2, 0x2f, 0xd5 };
++	uint8_t hdr[104];
++	vnode_t vp = NULLVP;
++	int resid = 0;
++	int err = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current());
++	if (err) {
++		return err;
++	}
++	if (vnode_vtype(vp) != VREG || vnode_mount(vp) != vnode_mount(rootvnode) ||
++	    plr_check_volume(vp, 1, expected)) {
++		err = EAUTH;
++	} else {
++		err = vn_rdwr(UIO_READ, vp, (caddr_t)hdr, sizeof(hdr), 0,
++		    UIO_SYSSPACE, 0, vfs_context_ucred(vfs_context_current()), &resid, p);
++		if (!err && (resid || memcmp(hdr, "dyld_v1  arm64e", 16) ||
++		    memcmp(hdr + 88, uuid, sizeof(uuid)))) {
++			err = EAUTH;
++		}
++	}
++	vnode_put(vp);
++	if (!err) {
++		dyld_flags |= UINT64_C(8);
++		commpage_update_dyld_flags(dyld_flags);
++		printf("PLR SystemOS cache 22G100 f4396c50 dyld_flags=%llx\n", dyld_flags);
++	}
++	return err;
++}
++
+ static int
+ plr_mount_group(proc_t p, user_addr_t scratch)
+ {
+@@ -7286,6 +7334,12 @@
+ 	}
+ 	if (!err) {
+ 		err = plr_check_volume(rootvnode, 1, dev[1]);
++	}
++	if (!err) {
++		err = plr_cache_on_union(p, dev[1]);
++		if (err) {
++			printf("PLR SystemOS cache lookup or identity failed %d\n", err);
++		}
+ 	}
+ 	vnode_put(lower);
+ 	return err;
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -43,6 +43,11 @@
+ 
+ extern void
+ unix_syscall(struct arm_saved_state * regs, thread_t thread_act, struct proc * proc);
++
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++/* Bounded early-boot observer. No argument data, kernel addresses or paths. */
++unsigned int plr_init_calls, plr_init_enter, plr_init_return, plr_init_error;
++#endif
+ 
+ static int      arm_get_syscall_args(uthread_t, struct arm_saved_state *, const struct sysent *);
+ static int      arm_get_u32_syscall_args(uthread_t, arm_saved_state32_t *, const struct sysent *);
+@@ -177,9 +182,23 @@
+ 	}
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (__improbable(pid == 1)) {
++		__atomic_store_n(&plr_init_enter, (unsigned int)code, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&plr_init_calls, 1u, __ATOMIC_RELAXED);
++	}
++#endif
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (__improbable(proc_selfpid() == 1)) {
++		__atomic_store_n(&plr_init_return, (unsigned int)code, __ATOMIC_RELAXED);
++		if (error > 0) {
++			__atomic_store_n(&plr_init_error, ((unsigned int)code << 16) | (error & 0xffff), __ATOMIC_RELAXED);
++		}
++	}
++#endif
+ 
+ #if CONFIG_MACF
+ skip_syscall:
+@@ -260,6 +279,14 @@
+ #endif /* DEBUG || DEVELOPMENT */
+ 
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (__improbable(proc_selfpid() == 1)) {
++		__atomic_store_n(&plr_init_return, (unsigned int)code, __ATOMIC_RELAXED);
++		if (error > 0) {
++			__atomic_store_n(&plr_init_error, ((unsigned int)code << 16) | (error & 0xffff), __ATOMIC_RELAXED);
++		}
++	}
++#endif
+ 
+ 	/*
+ 	 * Get index into sysent table
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -2004,6 +2004,12 @@
+ 
+ 	kr = _shared_region_map_and_slide(p, files_count, shared_files, mappings_count, mappings);
+ done:
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (proc_getpid(p) == 1) {
++		printf("PLR PID1 cache map files=%u mappings=%u result=%d\n",
++		    (unsigned)files_count, (unsigned)mappings_count, (int)kr);
++	}
++#endif
+ 	kfree_data(shared_files, files_count * sizeof(shared_files[0]));
+ 	kfree_data(mappings, mappings_count * sizeof(mappings[0]));
+ 	return kr;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1504,6 +1504,15 @@
+ 
+ #if DEVELOPMENT || DEBUG
+ 	/*
++	 * Capture early service failures before the normal exit policy runs.
++	 */
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (proc_getpid(p) <= 32 || !strcmp(p->p_comm, "SpringBoard") ||
++	    !strcmp(p->p_comm, "backboardd")) {
++		printf("PLR exit request %d %s wait-status=%x\n", proc_getpid(p), p->p_comm, (unsigned)rv);
++	}
++#endif
++	/*
+ 	 * Debug boot-arg: panic here if matching process is exiting with non-zero code.
+ 	 * Example usage: panic_on_error_exit=launchd,logd,watchdogd
+ 	 */

@@ -1,0 +1,49 @@
+--- a/fileset_layout.py
++++ b/fileset_layout.py
+@@ -98,6 +98,33 @@
+         if used > self.mapped['__TEXT']:
+             raise ValueError(f'No room for {used:#x} bytes in __PRELINK_TEXT: {self.mapped["__TEXT"]:#x} bytes of whole pages are free')
+         const = self.roots['__DATA_CONST']
++        # Keep the native constants and final init-array before every retained
++        # kext. On D74AP the original __PRELINK_TEXT ends with unused RO pages.
++        # Move only the root boundary. No retained address or permission changes.
++        first = min((b for b, e in self.occupied if const['va'] <= b < const['va'] + const['size']),
++                    default=const['va'] + const['size'])
++        size = align(self.segment('__DATA_CONST')['size']) + self.segment('__LASTDATA_CONST')['size']
++        shift = align(max(0, const['va'] + size - first))
++        if shift:
++            text = self.roots['__PRELINK_TEXT']
++            def prot(s):
++                return struct.unpack_from('<II', cache.data, s['command_offset'] + 56)
++            edge = const['va'] - shift
++            retained = self.occupied + [(self.placements['__TEXT'], self.end('__TEXT'))]
++            sections = [s for s in cache.sections if s['segment'] == '__PRELINK_TEXT']
++            if (len(sections) != 1 or sections[0]['name'] != '__text' or
++                sections[0]['va'] != text['va'] or sections[0]['size'] != text['size'] or
++                any(s['segment'] == '__DATA_CONST' for s in cache.sections) or
++                prot(text) != (1, 1) or prot(const) != (1, 1) or
++                text['va'] + text['size'] != const['va'] or text['size'] <= shift or
++                any(s['fileoff'] != s['va'] - cache.base or s['size'] != s['filesize']
++                    for s in (text, const)) or edge % PAGE or
++                any(b < const['va'] and e > edge for b, e in retained)):
++                raise ValueError('No unoccupied read-only pages before native constants')
++            text['filesize'] = text['size'] = text['size'] - shift
++            const['va'] = edge
++            const['fileoff'] -= shift
++            const['filesize'] = const['size'] = const['size'] + shift
+         self.reserve('__DATA_CONST', const['va'])
+         self.reserve('__LASTDATA_CONST', align(self.end('__DATA_CONST')))
+         # Native code follows selected kext code when space before __DATA allows;
+--- a/fileset_segmented.py
++++ b/fileset_segmented.py
+@@ -373,6 +373,10 @@
+                     s = 72 + index*80
+                     address, = struct.unpack_from('<Q', blob, s+32)
+                     fileoff, = struct.unpack_from('<I', blob, s+48)
++                    if name == '__PRELINK_TEXT' and segment['size'] != struct.unpack_from('<Q', blob, s+40)[0]:
++                        if count != 1 or address != segment['va'] or fileoff != segment['fileoff']:
++                            raise ValueError('Unexpected __PRELINK_TEXT section layout')
++                        struct.pack_into('<Q', blob, s+40, segment['size'])
+                     delta = segment['va'] - old_address
+                     struct.pack_into('<Q', blob, s+32, address+delta)
+                     if fileoff:

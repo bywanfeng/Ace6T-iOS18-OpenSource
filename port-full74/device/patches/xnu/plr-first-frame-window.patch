@@ -1,0 +1,79 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1662,6 +1662,30 @@
+ extern unsigned int plr_frame_progress(unsigned int *);
+ extern unsigned int plr_queue_progress(unsigned int *, unsigned int *);
+ void plr_frame_overlay(void);
++extern volatile uint64_t armcpu_timer_interrupts;
++extern void plr_boot_sample(unsigned int, unsigned int);
++void plr_sleep_mark(void);
++
++/* Confirm the sleep path before console suspension. No console lock, USB,
++ * wait or takeover of an active frame. A normal present erases this mark. */
++void
++plr_sleep_mark(void)
++{
++	static const char mark[] = "CPU SLEEP";
++	if (ml_get_cpu_count() != 1) {
++		return;
++	}
++	unsigned int frame = plr_idle_frame();
++	for (unsigned int i = 0; frame && i < sizeof(mark) - 1; ++i) {
++		mp_disable_preemption();
++		if (plr_row || !plr_console_ready() || plr_idle_frame() != frame) {
++			mp_enable_preemption();
++			break;
++		}
++		vc_paint_char_32(4 + i, 74, mark[i], 0, 0, 0);
++		mp_enable_preemption();
++	}
++}
+ 
+ /* One line on the validated, single-CPU boot scanout. The sampler publishes
+  * an immutable copy per interval. A frame writer never waits for the sampler,
+@@ -1693,8 +1717,13 @@
+ 	unsigned int frame = plr_frame_progress(&busy);
+ 	unsigned int retired = plr_queue_progress(&submitted, &failed);
+ 	char line[sizeof(plr_overlay)] = { 0 };
+-	int len = snprintf(line, sizeof(line), "T%u P%u F%u B%u R%u K%u W%u I%u/%u U%u.%u E%u",
+-	    sec, calls, frame, busy, retired, kills, ticks, entered, returned, usb, polls, error);
++	unsigned int irq = (unsigned int)armcpu_timer_interrupts;
++	int len = snprintf(line, sizeof(line), "T%u P%u F%u B%u R%u K%u W%u I%u/%u U%u.%u E%u G%u",
++	    sec, calls, frame, busy, retired, kills, ticks, entered, returned, usb, polls, error, irq);
++	if (len >= (int)sizeof(line)) {
++		len = snprintf(line, sizeof(line), "T%u F%u B%u U%u.%u E%u G%u",
++		    sec, frame, busy, usb, polls, error, irq);
++	}
+ 
+ 	if (ml_get_cpu_count() == 1 && len > 0 && (size_t)len < sizeof(line)) {
+ 		mp_disable_preemption();
+@@ -1718,6 +1747,7 @@
+ 	}
+ 	if (usb == 2) {
+ 		printf("PLR progress %s S%u X%u\n", line, submitted, failed);
++		plr_boot_sample(sec, frame);
+ 	}
+ }
+ 
+--- a/iokit/Kernel/IOCPU.cpp
++++ b/iokit/Kernel/IOCPU.cpp
+@@ -51,6 +51,9 @@
+ #include <kern/sched_prim.h>
+ #include <kern/processor.h>
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++extern "C" void plr_sleep_mark(void);
++#endif
+ extern "C" void console_suspend();
+ extern "C" void console_resume();
+ extern "C" void sched_override_available_cores_for_sleep(void);
+@@ -264,6 +267,9 @@
+ 	IOCPU *bootCPU = NULL;
+ 	IOPMrootDomain  *rootDomain = IOService::getPMRootDomain();
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	plr_sleep_mark();
++#endif
+ 	printf("IOCPUSleepKernel enter\n");
+ 	sched_override_available_cores_for_sleep();
+ 

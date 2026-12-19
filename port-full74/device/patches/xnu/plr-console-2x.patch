@@ -1,0 +1,170 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1284,6 +1284,12 @@
+ /* Rendered Font Buffer */
+ static unsigned char *vc_rendered_font = NULL;
+ 
++/* Keep the familiar 8x16 bitmap and its early-boot scratch buffer.
++ * Scale only text cells on the PLR110 panel, never the scanout mode. */
++static unsigned int vc_text_scale = 1;
++#define VC_CELL_HEIGHT (ISO_CHAR_HEIGHT * vc_text_scale)
++#define VC_CELL_WIDTH  (ISO_CHAR_WIDTH * vc_text_scale)
++
+ /* Rendered Font Size */
+ static uint32_t vc_rendered_font_size = 0;
+ 
+@@ -1336,7 +1342,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * (VC_CELL_HEIGHT >> 2);
+ 	rowline = vinfo.v_rowscanbytes >> 2;
+ 	rowlongs = vinfo.v_rowbytes >> 2;
+ 
+@@ -1540,6 +1546,18 @@
+ 	}
+ }
+ 
++/* Same glyph cache, delta test and attributes at both scales. Expand
++ * only the pixels selected by the original 32-bit console renderer. */
++static inline void
++vc_store_pixel_32(uint32_t *p, uint32_t pixel)
++{
++	p[0] = pixel;
++	if (vc_text_scale == 2) {
++		const unsigned int stride = vinfo.v_rowbytes / sizeof(*p);
++		p[1] = p[stride] = p[stride + 1] = pixel;
++	}
++}
++
+ static void
+ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+     unsigned char ch_previous, int attrs_previous)
+@@ -1564,8 +1582,8 @@
+ 		theCharPrevious = NULL;
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+-	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH * 4));
++	    (yy * VC_CELL_HEIGHT * vinfo.v_rowbytes) +
++	    (xx * VC_CELL_WIDTH * 4));
+ 
+ 	if (!attrs) {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
+@@ -1575,13 +1593,12 @@
+ 				uint32_t val = *theChar++;
+ 				if (theCharPrevious == NULL || val != *theCharPrevious++) {
+ 					val = (vc_color_back & ~val) | (vc_color_fore & val);
+-					*store++ = val;
+-				} else {
+-					store++;
++					vc_store_pixel_32(store, val);
+ 				}
+-			}
+-
+-			where = (uint32_t *)(((unsigned char*)where) + vinfo.v_rowbytes);
++				store += vc_text_scale;
++			}
++
++			where = (uint32_t *)(((unsigned char*)where) + vinfo.v_rowbytes * vc_text_scale);
+ 		}
+ 	} else {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) { /* a little slower */
+@@ -1602,11 +1619,12 @@
+ 				}
+ 
+ 				val = (vc_color_back & ~val) | (vc_color_fore & val);
+-				*store++ = val;
++				vc_store_pixel_32(store, val);
++				store += vc_text_scale;
+ 				lastpixel = save;
+ 			}
+ 
+-			where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes);
++			where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes * vc_text_scale);
+ 		}
+ 	}
+ }
+@@ -1701,16 +1719,17 @@
+ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+ {
+ 	uint32_t *where;
+-	int line, col;
++	unsigned int line;
++	int col;
+ 
+ 	if (!vinfo.v_depth) {
+ 		return;
+ 	}
+ 
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+-	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx /** ISO_CHAR_WIDTH*/ * vinfo.v_depth));
+-	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++	    (yy * VC_CELL_HEIGHT * vinfo.v_rowbytes) +
++	    (xx * vc_text_scale * vinfo.v_depth));
++	for (line = 0; line < VC_CELL_HEIGHT; line++) {
+ 		switch (vinfo.v_depth) {
+ 		case 8:
+ 			where[0] = ~where[0];
+@@ -1722,7 +1741,7 @@
+ 			}
+ 			break;
+ 		case 32:
+-			for (col = 0; col < 8; col++) {
++			for (col = 0; col < (int)VC_CELL_WIDTH; col++) {
+ 				where[col] = ~where[col];
+ 			}
+ 			break;
+@@ -1740,7 +1759,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * (VC_CELL_HEIGHT >> 2);
+ 	rowline = vinfo.v_rowbytes >> 2;
+ 	rowscanline = vinfo.v_rowscanbytes >> 2;
+ 
+@@ -1751,7 +1770,7 @@
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+-		for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++		for (line = 0; line < VC_CELL_HEIGHT; line++) {
+ 			/*
+ 			 * Only copy what is displayed
+ 			 */
+@@ -1774,7 +1793,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * (VC_CELL_HEIGHT >> 2);
+ 	rowline = vinfo.v_rowbytes >> 2;
+ 	rowscanline = vinfo.v_rowscanbytes >> 2;
+ 
+@@ -1784,7 +1803,7 @@
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+-		for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++		for (line = 0; line < VC_CELL_HEIGHT; line++) {
+ 			/*
+ 			 * Only copy what is displayed
+ 			 */
+@@ -2782,8 +2801,12 @@
+ static void
+ vc_initialize(__unused struct vc_info * vinfo_p)
+ {
+-	vinfo.v_rows = vinfo.v_height / ISO_CHAR_HEIGHT;
+-	vinfo.v_columns = vinfo.v_width / ISO_CHAR_WIDTH;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	vc_text_scale = vinfo.v_depth == 32 && vinfo.v_width == 1272 &&
++	    vinfo.v_rowbytes == 5088 && (vinfo.v_height == 2656 || vinfo.v_height == 2800) ? 2 : 1;
++#endif
++	vinfo.v_rows = vinfo.v_height / VC_CELL_HEIGHT;
++	vinfo.v_columns = vinfo.v_width / VC_CELL_WIDTH;
+ 	vinfo.v_rowscanbytes = ((vinfo.v_depth + 7) / 8) * vinfo.v_width;
+ 	vc_uiscale = vinfo.v_scale;
+ 	if (vc_uiscale > kMaxProgressData) {

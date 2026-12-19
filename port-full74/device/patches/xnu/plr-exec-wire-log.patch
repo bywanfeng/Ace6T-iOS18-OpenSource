@@ -1,0 +1,60 @@
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -7252,6 +7252,12 @@
+ 	boolean_t               user_wire)
+ {
+ 	vm_tag_t tag = vm_tag_bt();
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	extern void plr_log_exec_wire(unsigned int);
++	if (!user_wire) {
++		plr_log_exec_wire(tag);
++	}
++#endif
+ 
+ 	return vm_map_wire_kernel(map, start_u, end_u, prot_u, tag, user_wire);
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -103,6 +103,9 @@
+ #include <sys/signal.h>
+ #include <sys/aio_kern.h>
+ #include <sys/sysproto.h>
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++#include <sys/syscall.h>
++#endif
+ #include <sys/sysctl.h>
+ #include <sys/persona.h>
+ #include <sys/reason.h>
+@@ -7804,6 +7807,32 @@
+ 	return kret == KERN_SUCCESS ? 0 : EINVAL;
+ }
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++/* The NOTE_EXEC trace is too late for failures during MAC label updates.
++ * Log the first tagged proxy launch and any missing tag, by basename only. */
++void plr_log_exec_wire(unsigned int);
++void
++plr_log_exec_wire(unsigned int tag)
++{
++	static unsigned int seen;
++	struct uthread *uth = current_uthread();
++	if (!uth || (uth->syscall_code != SYS_posix_spawn && uth->syscall_code != SYS_execve)) {
++		return;
++	}
++	struct image_params *imgp = uth->uu_save.uus_exec_data.imgp;
++	if (!imgp || !imgp->ip_ndp || !imgp->ip_ndp->ni_cnd.cn_nameptr) {
++		return;
++	}
++	if (tag && (strcmp(current_proc()->p_comm, "xpcproxy") ||
++	    !os_atomic_cmpxchg(&seen, 0u, 1u, relaxed))) {
++		return;
++	}
++	const struct componentname *cn = &imgp->ip_ndp->ni_cnd;
++	printf("PLR wire pid=%d tag=%u exec=%.*s\n", proc_selfpid(), tag,
++	    MIN(cn->cn_namelen, 48), cn->cn_nameptr);
++}
++#endif
++
+ void
+ uthread_set_exec_data(struct uthread *uth, struct image_params *imgp)
+ {

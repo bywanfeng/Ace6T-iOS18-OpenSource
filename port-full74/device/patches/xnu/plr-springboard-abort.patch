@@ -1,0 +1,218 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -97,6 +97,8 @@
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ #include <arm/thread.h>
+ #include <kern/backtrace.h>
++#include <sys/errno.h>
++#include <sys/signal.h>
+ #endif
+ 
+ #include <os/log.h>
+@@ -946,6 +948,79 @@
+ extern void plr_display_summary(void);
+ extern void plr_usb_summary(void);
+ 
++/* The first abort is independent of a preceding exit(2) or SIGKILL.
++ * This path only runs in proc_prepareexit on the dying thread. Keep all
++ * user reads here. Panic replay only prints the already saved trace. */
++static struct {
++	unsigned int state, pid, slide, n, truncated;
++	int err;
++	uint64_t mh;
++	uintptr_t pc[32];
++} plr_sb_abort;
++
++static void
++plr_print_sb_abort(void)
++{
++	if (__atomic_load_n(&plr_sb_abort.state, __ATOMIC_ACQUIRE) != 2) {
++		return;
++	}
++	printf("PLR SpringBoard pid=%u sig=6 base=%llx cacheSlide=%x n=%u err=%d trunc=%u\n",
++	    plr_sb_abort.pid, plr_sb_abort.mh, plr_sb_abort.slide, plr_sb_abort.n,
++	    plr_sb_abort.err, plr_sb_abort.truncated);
++	/* A whole row per printf. Number and tag it so missing or interleaved
++	 * USB lines cannot advance a return address into the wrong slot. */
++	for (unsigned int j = 0; j < plr_sb_abort.n; j += 4) {
++		const uintptr_t *pc = plr_sb_abort.pc + j;
++		printf("PLR SBpc pid=%u i=%u %lx %lx %lx %lx\n",
++		    plr_sb_abort.pid, j, pc[0], pc[1], pc[2], pc[3]);
++	}
++}
++
++/* D74AP 22G100 __crash_info v5, message and message2 only. The original
++ * cache UUID is checked by plr_cache_on_union. Do not access exception
++ * objects, dictionaries, heap contents outside the notes or other tasks. */
++static void
++plr_sb_notes(unsigned int pid, unsigned int slide)
++{
++	static const struct { uint64_t address; const char *image; } notes[] = {
++		{ 0x1ee74c7d8ULL, "CF" }, { 0x1eb26be80ULL, "Foundation" },
++		{ 0x1ecd0ac80ULL, "SpringBoard" }, { 0x26acad290ULL, "cxxabi" }
++	};
++	if (slide > 0x20000000u || (slide & 4095u)) {
++		return;
++	}
++	unsigned int read_mask = 0, messages = 0;
++	for (unsigned int k = 0; k < sizeof(notes) / sizeof(notes[0]); k++) {
++		uint64_t a[5];
++		if (copyin(notes[k].address + slide, a, sizeof(a)) || a[0] != 5) {
++			continue;
++		}
++		read_mask |= 1u << k;
++		for (unsigned int slot = 1; slot <= 2; slot++) {
++			uint64_t ptr = a[slot == 1 ? 1 : 4];
++			if (ptr < 4096 || ptr >= (1ULL << 47)) {
++				continue;
++			}
++			char line[224] = {0};
++			vm_size_t actual = 0;
++			int error = copyinstr(ptr, line, sizeof(line), &actual);
++			if ((error && error != ENAMETOOLONG) || !line[0]) {
++				continue;
++			}
++			line[sizeof(line) - 1] = 0;
++			for (unsigned int j = 0; line[j]; j++) {
++				if ((unsigned char)line[j] < 32 || (unsigned char)line[j] > 126) {
++					line[j] = ' ';
++				}
++			}
++			printf("PLR SBnote pid=%u src=%s slot=%u cut=%u msg=%s\n",
++			    pid, notes[k].image, slot, (unsigned int)(error != 0), line);
++			messages++;
++		}
++	}
++	printf("PLR SBnotes pid=%u read=%x messages=%u\n", pid, read_mask, messages);
++}
++
+ static void
+ plr_print_exit(unsigned int i)
+ {
+@@ -991,6 +1066,26 @@
+ void
+ plr_record_service_exit(const char *name, unsigned int pid, unsigned int sig)
+ {
++	if (sig == SIGABRT && !strcmp(name, "SpringBoard")) {
++		unsigned int empty = 0;
++		if (!__atomic_compare_exchange_n(&plr_sb_abort.state, &empty, 1, false,
++		    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++			return;
++		}
++		task_t t = current_task();
++		plr_sb_abort.pid = pid;
++		plr_sb_abort.mh = t->mach_header_vm_address;
++		plr_sb_abort.slide = t->task_shared_region_slide;
++		struct backtrace_user_info info = BTUINFO_INIT;
++		plr_sb_abort.n = backtrace_user(plr_sb_abort.pc, 32, NULL, &info);
++		plr_sb_abort.err = info.btui_error;
++		plr_sb_abort.truncated = !!(info.btui_info & BTI_TRUNCATED);
++		__atomic_store_n(&plr_sb_abort.state, 2, __ATOMIC_RELEASE);
++		plr_print_sb_abort();
++		plr_sb_notes(pid, plr_sb_abort.slide);
++		plr_display_summary();
++		return;
++	}
+ 	for (unsigned int i = 0; i < sizeof(plr_exits) / sizeof(plr_exits[0]); i++) {
+ 		struct plr_exit_trace *r = &plr_exits[i];
+ 		unsigned int empty = 0;
+@@ -1030,6 +1125,7 @@
+ 	plr_watchdog_summary();
+ 	plr_display_summary();
+ 	plr_usb_summary();
++	plr_print_sb_abort();
+ 	for (unsigned int i = 0; i < sizeof(plr_exits) / sizeof(plr_exits[0]); i++) {
+ 		plr_print_exit(i);
+ 	}
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -38,6 +38,33 @@
+ 
+ #include <libkern/libkern.h>
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++#include <sys/proc.h>
++#include <kern/policy_internal.h>
++static int
++plr_sb_wi(const char *stage, uint32_t flags, int error, kern_return_t kr)
++{
++	static unsigned int seen[2];
++	unsigned int failure = (error != 0), empty = 0;
++	if (!failure && (flags & WORK_INTERVAL_TYPE_MASK) != WORK_INTERVAL_TYPE_CA_CLIENT) {
++		return error;
++	}
++	if (!__atomic_load_n(&seen[failure], __ATOMIC_RELAXED)) {
++		char comm[20] = {0};
++		proc_selfname(comm, sizeof(comm));
++		if (!strcmp(comm, "SpringBoard") &&
++		    __atomic_compare_exchange_n(&seen[failure], &empty, 1, false,
++		    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++			printf("PLR SBwi pid=%d stage=%s flags=%x err=%d kr=%d app=%d\n",
++			    proc_selfpid(), stage, flags, error, kr, (int)task_is_app(current_task()));
++		}
++	}
++	return error;
++}
++#else
++#define plr_sb_wi(stage, flags, error, kr) (error)
++#endif
++
+ int
+ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
+     __unused int32_t *retval)
+@@ -58,18 +85,18 @@
+ 		return ENOTSUP;
+ 	case WORK_INTERVAL_OPERATION_CREATE2:
+ 		if (uap->arg == USER_ADDR_NULL || uap->work_interval_id != 0) {
+-			return EINVAL;
++			return plr_sb_wi("input", 0, EINVAL, kret);
+ 		}
+ 		if (uap->len < sizeof(create_params)) {
+-			return EINVAL;
++			return plr_sb_wi("size", 0, EINVAL, kret);
+ 		}
+ 
+ 		if ((error = copyin(uap->arg, &create_params, sizeof(create_params)))) {
+-			return error;
++			return plr_sb_wi("copyin", 0, error, kret);
+ 		}
+ 
+ 		if ((error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {
+-			return error;
++			return plr_sb_wi("priv", create_params.wicp_create_flags, error, kret);
+ 		}
+ 
+ 		create_args = (struct kern_work_interval_create_args) {
+@@ -82,17 +109,17 @@
+ 
+ 		/* thread already has a work interval */
+ 		if (kret == KERN_FAILURE) {
+-			return EALREADY;
++			return plr_sb_wi("create", create_params.wicp_create_flags, EALREADY, kret);
+ 		}
+ 
+ 		/* port copyout failed */
+ 		if (kret == KERN_RESOURCE_SHORTAGE) {
+-			return ENOMEM;
++			return plr_sb_wi("create", create_params.wicp_create_flags, ENOMEM, kret);
+ 		}
+ 
+ 		/* some other failure */
+ 		if (kret != KERN_SUCCESS) {
+-			return EINVAL;
++			return plr_sb_wi("create", create_params.wicp_create_flags, EINVAL, kret);
+ 		}
+ 
+ 		create_params = (struct work_interval_create_params) {
+@@ -103,8 +130,9 @@
+ 
+ 		if ((error = copyout(&create_params, uap->arg, sizeof(create_params)))) {
+ 			kern_work_interval_destroy(current_thread(), create_args.wica_id);
+-			return error;
+-		}
++			return plr_sb_wi("copyout", create_params.wicp_create_flags, error, kret);
++		}
++		(void)plr_sb_wi("created", create_params.wicp_create_flags, 0, kret);
+ 		break;
+ 	case WORK_INTERVAL_OPERATION_GET_FLAGS:
+ 		if (uap->arg == USER_ADDR_NULL || uap->len < sizeof(create_params)) {

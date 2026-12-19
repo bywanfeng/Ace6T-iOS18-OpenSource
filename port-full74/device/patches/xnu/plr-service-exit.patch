@@ -1,0 +1,229 @@
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -294,6 +294,9 @@
+ #define DEBUG_BUF_SIZE (4096)
+ 
+ /* debug_buf is directly linked with iBoot panic region for arm targets */
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++char plr_panic_head[512];
++#endif
+ char *debug_buf_base = NULL;
+ char *debug_buf_ptr = NULL;
+ unsigned int debug_buf_size = 0;
+@@ -1448,6 +1451,9 @@
+ 	 * TODO: Consider moving to SavePanicInfo as this is part of the panic log.
+ 	 */
+ 	if (debugger_current_op == DBOP_PANIC) {
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		const char *plr_start = debug_buf_ptr;
++#endif
+ 		paniclog_append_noflush("panic(cpu %u caller 0x%lx): ", (unsigned) cpu_number(), debugger_panic_caller);
+ 		if (debugger_panic_str) {
+ #pragma clang diagnostic push
+@@ -1455,6 +1461,14 @@
+ 			_doprnt(debugger_panic_str, debugger_panic_args, consdebug_putc, 0);
+ #pragma clang diagnostic pop
+ 		}
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		/* Reuse the formatted panic. Do not consume its va_list twice. */
++		if (!plr_panic_head[0] && plr_start && debug_buf_ptr > plr_start) {
++			size_t len = MIN((size_t)(debug_buf_ptr - plr_start), sizeof(plr_panic_head) - 1);
++			memcpy(plr_panic_head, plr_start, len);
++			plr_panic_head[len] = 0;
++		}
++#endif
+ 		paniclog_append_noflush("\n");
+ 	}
+ #if defined(__x86_64__)
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -96,6 +96,7 @@
+ #include <pexpert/pexpert.h>
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ #include <arm/thread.h>
++#include <kern/backtrace.h>
+ #endif
+ 
+ #include <os/log.h>
+@@ -929,6 +930,81 @@
+ 	uint32_t type, t0sz, pid;
+ } plr_first_fault;
+ static unsigned int plr_init_state;
++/* The normal exit path still owns panic policy and corpse generation.
++ * Retain just the first failed instance of each service across respawns. */
++static const char *const plr_service_names[] = {"SpringBoard", "backboardd", "watchdogd"};
++struct plr_exit_trace {
++	unsigned int state, pid, sig, slide, count;
++	uint32_t wd_open;
++	bool has_wd_open;
++	uint64_t mh;
++	uintptr_t pc[8];
++};
++static struct plr_exit_trace plr_exits[3];
++
++static void
++plr_print_exit(unsigned int i)
++{
++	struct plr_exit_trace *r = &plr_exits[i];
++	if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) != 2) {
++		return;
++	}
++	printf("PLR %s pid=%u sig=%u base=%llx cacheSlide=%x\n",
++	    plr_service_names[i], r->pid, r->sig, r->mh, r->slide);
++	printf("  PC");
++	for (unsigned int j = 0; j < r->count; j++) {
++		printf("%s%lx", j == 4 ? "\n    " : " ", (unsigned long)r->pc[j]);
++	}
++	if (r->has_wd_open) {
++		printf("  open=%x", r->wd_open);
++	}
++	printf("\n");
++}
++
++void plr_record_service_exit(const char *, unsigned int, unsigned int);
++void
++plr_record_service_exit(const char *name, unsigned int pid, unsigned int sig)
++{
++	for (unsigned int i = 0; i < sizeof(plr_exits) / sizeof(plr_exits[0]); i++) {
++		struct plr_exit_trace *r = &plr_exits[i];
++		unsigned int empty = 0;
++		if (strcmp(name, plr_service_names[i]) ||
++		    !__atomic_compare_exchange_n(&r->state, &empty, 1, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++			continue;
++		}
++		task_t t = current_task();
++		r->pid = pid;
++		r->sig = sig;
++		r->mh = t->mach_header_vm_address;
++		r->slide = t->task_shared_region_slide;
++		/* D74AP 22G100 watchdogd keeps IOServiceOpen's result in w20 at this trap. */
++		arm_saved_state_t *ss = find_user_regs(current_thread());
++		if (!strcmp(name, "watchdogd") && ss && is_saved_state64(ss) &&
++		    get_saved_state_pc(ss) == r->mh + 0xc0d4) {
++			r->wd_open = (uint32_t)get_saved_state_reg(ss, 20);
++			r->has_wd_open = true;
++		}
++		struct backtrace_user_info info = BTUINFO_INIT;
++		r->count = backtrace_user(r->pc, 8, NULL, &info);
++		__atomic_store_n(&r->state, 2, __ATOMIC_RELEASE);
++		plr_print_exit(i);
++	}
++}
++
++void plr_replay_stop(void);
++void
++plr_replay_stop(void)
++{
++	extern char plr_panic_head[512];
++	extern void plr_watchdog_summary(void);
++	if (plr_panic_head[0]) {
++		printf("\n%s\n", plr_panic_head);
++	}
++	plr_watchdog_summary();
++	for (unsigned int i = 0; i < sizeof(plr_exits) / sizeof(plr_exits[0]); i++) {
++		plr_print_exit(i);
++	}
++}
+ void plr_show_init_fault(void);
+ void
+ plr_show_init_fault(void)
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1901,6 +1901,12 @@
+ 	task_t task = proc_task(p);
+ 
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	if (WIFSIGNALED(rv) && p == current_proc() && task == current_task()) {
++		extern void plr_record_service_exit(const char *, unsigned int, unsigned int);
++		plr_record_service_exit(p->p_comm, (unsigned int)proc_getpid(p), WTERMSIG(rv));
++	}
++#endif
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -894,6 +894,8 @@
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ 		extern void plr_show_init_fault(void);
+ 		plr_show_init_fault();
++		extern void plr_replay_stop(void);
++		plr_replay_stop();
+ #endif
+ 		PEHaltRestart(kPERestartCPU);
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2113,6 +2113,16 @@
+ 		return;
+ 	}
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	if (signum == SIGKILL && sig_proc && !strcmp(sig_proc->p_comm, "SpringBoard")) {
++		proc_t caller = current_proc();
++		printf("PLR SIGKILL target=%d context=%d/%s ns=%u code=0x%llx\n",
++		    proc_getpid(sig_proc), caller ? proc_getpid(caller) : -1, caller ? caller->p_comm : "?",
++		    signal_reason ? (unsigned)signal_reason->osr_namespace : 0u,
++		    signal_reason ? (unsigned long long)signal_reason->osr_code : 0ULL);
++	}
++#endif
++
+ 	if ((flavor & (PSIG_VFORK | PSIG_THREAD)) == 0) {
+ 		proc_knote(sig_proc, NOTE_SIGNAL | signum);
+ 	}
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1068,6 +1068,12 @@
+ 	bsd_init_kprintf("calling siginit\n");
+ 	siginit(kernproc);
+ 
++#if defined(XNU_SHENG_PMGR) && XNU_SHENG_PMGR
++	/* ArmCpu registers during IOKit startup. Start the WDT after root, before PID 1. */
++	extern void plr_watchdog_run(void);
++	plr_watchdog_run();
++#endif
++
+ 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
+ 	bsd_utaskbootstrap();
+ 
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -32,6 +32,10 @@
+ #include <IOKit/IOKitKeysPrivate.h>
+ #include <IOKit/IOUserClient.h>
+ #include <IOKit/IOService.h>
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++extern "C" void plr_watchdog_access(IOService *, unsigned, int);
++extern "C" void plr_watchdog_result(IOService *, IOReturn);
++#endif
+ #include <IOKit/IORegistryEntry.h>
+ #include <IOKit/IOCatalogue.h>
+ #include <IOKit/IOMemoryDescriptor.h>
+@@ -4368,7 +4372,13 @@
+ 	}
+ 
+ #if CONFIG_MACF
+-	if (mac_iokit_check_open_service(kauth_cred_get(), service, connect_type) != 0) {
++	const int access = mac_iokit_check_open_service(kauth_cred_get(), service, connect_type);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (connect_type == 1 && service->metaCast("IOWatchdog")) {
++		plr_watchdog_access(service, connect_type, access);
++	}
++#endif
++	if (access != 0) {
+ 		return kIOReturnNotPermitted;
+ 	}
+ #endif
+@@ -4572,6 +4582,11 @@
+ 
+ 	*connection = client;
+ 	*result = res;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (connect_type == 1 && service->metaCast("IOWatchdog")) {
++		plr_watchdog_result(service, err ? err : res);
++	}
++#endif
+ 
+ 	return err;
+ }

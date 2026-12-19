@@ -1,0 +1,15 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -15112,3 +15112,12 @@
+ }
+ 
+ #endif /* DEVELOPMENT || DEBUG */
++
++#if SCHED_HYGIENE_DEBUG && (DEBUG || DEVELOPMENT)
++/* Public native platform: use the real urgent-AST test also used in RELEASE. */
++bool
++pmap_pending_preemption(void)
++{
++    return _pmap_pending_preemption_real();
++}
++#endif

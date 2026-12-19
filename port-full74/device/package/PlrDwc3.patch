@@ -1,0 +1,38 @@
+--- a/usb/Dwc3.c
++++ b/usb/Dwc3.c
+@@ -404,11 +404,13 @@
+          * transfer needs ENDTRANSFER before resetting the control state. */
+         if (d->control_state == CTRL_IN_ACTIVE && end_transfer(d, 1)) return -4;
+         if (d->control_state == CTRL_OUT_ACTIVE && end_transfer(d, 0)) return -4;
+-        for (i = 0; i < EP_COUNT; i++) d->active[i] = 0;
++        /* PLR110: the host issues two bus resets before SET_ADDRESS.
++         * A posted EP0 SETUP survives USBRST. Do not reuse its live TRB. */
++        if (event != DWC3_DEVT_USBRST || d->control_state != CTRL_SETUP) d->active[0] = 0;
++        for (i = 1; i < EP_COUNT; i++) d->active[i] = 0;
+         wr(d, DWC3_DALEPENA, 3);
+         wr(d, DWC3_DCFG, rd(d, DWC3_DCFG) & ~DWC3_DCFG_DEVADDR_MASK);
+         d->control_state = CTRL_SETUP;
+-        /* The next CONNECTDONE arms a new SETUP transfer. */
+         return 0;
+     }
+     if (event == DWC3_DEVT_CONNECTDONE) {
+@@ -421,6 +423,7 @@
+             configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, 64, 1) ||
+             configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
+             configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1)) return -4;
++        if (d->control_state == CTRL_SETUP && d->active[0]) return 0;
+         return setup_phase(d);
+     }
+     if (event == DWC3_DEVT_EVNTOVERFLOW || event == DWC3_DEVT_ERRTICERR) return -7;
+@@ -557,7 +560,10 @@
+ {
+     if (!d || !d->initialized || d->failed) return -1;
+     wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) | DWC3_DCTL_RUN_STOP);
+-    d->running = 1; return 0;
++    /* Match the working C.11 order: RUN, running, first SETUP. */
++    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, 0)) return -3;
++    d->running = 1;
++    return setup_phase(d);
+ }
+ int dwc3_poll(struct dwc3 *d, unsigned budget)
+ {

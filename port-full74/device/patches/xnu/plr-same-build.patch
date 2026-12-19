@@ -1,0 +1,114 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -959,6 +959,8 @@
+ 	if (proc_getpid(p) <= 32 || !strcmp(n, "SpringBoard") || !strcmp(n, "backboardd") ||
+ 	    !strcmp(n, "PreBoard") || !strcmp(n, "Setup") || !strcmp(n, "lsd") ||
+ 	    !strcmp(n, "keybagd") || !strcmp(n, "runningboardd") ||
++	    !strcmp(n, "cfprefsd") || !strcmp(n, "containermanagerd") ||
++	    !strcmp(n, "locationd") || !strcmp(n, "CommCenter") ||
+ 	    !strcmp(n, "datamigratorhelper") || !strcmp(n, "com.apple.datamigrator") ||
+ 	    !strcmp(n, "com.apple.migrationpluginwrapper")) {
+ 		return n;
+@@ -7355,6 +7357,89 @@
+ 	return 0;
+ }
+ 
++/* Same-build, disposable Data only. Matches UniXNU make-data-seed.py's
++ * migration dictionary and Trogdor k48. Never replace a preference or
++ * remove a pending migration request. No Setup or service policy edits. */
++static int
++plr_seed_same_build(proc_t p, dev_t expected)
++{
++	static const char prefdir[] = "/private/var/mobile/Library/Preferences";
++	static const char path[] = "/private/var/mobile/Library/Preferences/com.apple.migration.plist";
++	static const char xml[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
++	    "<plist version=\"1.0\"><dict>"
++	    "<key>LastSystemVersion</key><string>22G100</string>"
++	    "<key>DMUserDataDisposition</key><dict>"
++	    "<key>SyntheticDidUpgrade</key><false/>"
++	    "<key>buildVersion</key><string>22G100</string>"
++	    "</dict></dict></plist>";
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	int err = vnode_lookup("/private/var/datamigrator/migrate",
++	    VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++	if (!err) {
++		vnode_put(vp);
++		return EEXIST;
++	}
++	if (err != ENOENT) {
++		return err;
++	}
++	err = vnode_lookup(prefdir, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++	if (err) {
++		return err;
++	}
++	err = vnode_vtype(vp) == VDIR ? plr_check_volume(vp, 2, expected) : ENOTDIR;
++	vnode_put(vp);
++	if (err) {
++		return err;
++	}
++
++	/* This runs once, before the first user process. O_EXCL confines
++	 * all writes to a newly created file in the verified RAM mount. */
++	struct plr_pref_check {
++		struct vnode_attr attr;
++		char copy[sizeof(xml) - 1];
++	};
++	struct plr_pref_check *check = kalloc_type(struct plr_pref_check, Z_WAITOK | Z_ZERO);
++	if (!check) {
++		return ENOMEM;
++	}
++	const int access = FREAD | FWRITE;
++	err = vnode_open(path, access | O_CREAT | O_EXCL, 0600,
++	    VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++	if (err) {
++		kfree_type(struct plr_pref_check, check);
++		return err;
++	}
++	err = vnode_vtype(vp) == VREG ? plr_check_volume(vp, 2, expected) : EFTYPE;
++	int resid = 0;
++	if (!err) {
++		err = vn_rdwr(UIO_WRITE, vp, (caddr_t)xml, sizeof(xml) - 1, 0, UIO_SYSSPACE,
++		    IO_UNIT | IO_SYNC, vfs_context_ucred(ctx), &resid, p);
++		if (!err && resid) {
++			err = EIO;
++		}
++	}
++	if (!err) {
++		err = vn_rdwr(UIO_READ, vp, check->copy, sizeof(check->copy), 0,
++		    UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, p);
++		if (!err && (resid || memcmp(check->copy, xml, sizeof(check->copy)))) {
++			err = EIO;
++		}
++	}
++	if (!err) {
++		struct vnode_attr *va = &check->attr;
++		VATTR_INIT(va);
++		VATTR_SET(va, va_uid, 501);
++		VATTR_SET(va, va_gid, 501);
++		VATTR_SET(va, va_mode, 0600);
++		err = vnode_setattr(vp, va, ctx);
++	}
++	kfree_type(struct plr_pref_check, check);
++	int close_err = vnode_close(vp, access, ctx);
++	return err ? err : close_err;
++}
++
+ static int
+ plr_mount_group(proc_t p, user_addr_t scratch)
+ {
+@@ -7400,6 +7485,12 @@
+ 		int fresh = plr_fresh_data(dev[2]);
+ 		int rc = fresh ? fresh : plr_start_ram_state();
+ 		printf("PLR AKS RAM freshCheck=%d start=%x\n", fresh, (unsigned int)rc);
++		unsigned int same_build = 0;
++		if (!rc && PE_parse_boot_argn("plr-same-build", &same_build, sizeof(same_build)) &&
++		    same_build == 1) {
++			int seed_rc = plr_seed_same_build(p, dev[2]);
++			printf("PLR Data seed=22G100 rc=%d\n", seed_rc);
++		}
+ 	}
+ 	vnode_put(lower);
+ 	return err;

@@ -1,0 +1,14 @@
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=n
+CONFIG_XNU_NATIVE_UFS=n
+CONFIG_XNU_DT_PANIC_REGION=n
+CONFIG_XNU_SHENG_PMGR=y
+CONFIG_XNU_NATIVE_VIRTIO_BLOCK=n
+CONFIG_XNU_OWNER_DATA_MOUNT=n
+CONFIG_XNU_SDKROOT="macosx"
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_EXTRA_CFLAGS="-Wno-unknown-warning-option -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding"
+CONFIG_XNU_PLR_ARCHIVES="{tree}/build/plr-volumes/libPlrVolumes.a {tree}/build/plr-touch/libPlrTouch.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/plr-volumes/libPlrVolumes.a -Wl,-force_load,{tree}/build/plr-touch/libPlrTouch.a"
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"

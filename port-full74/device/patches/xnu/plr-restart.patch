@@ -1,0 +1,33 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -892,6 +892,30 @@
+ 	if (reboot) {
+ 		printf("MACH Reboot\n");
+ 		PEHaltRestart(kPERestartCPU);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++		/* The platform returned from a terminal restart request. No timer
++		 * runs during boot. Leave a photograph window on this PLR110 only. */
++		unsigned int seconds = 0;
++		if (PE_parse_boot_argn("plr-restart", &seconds, sizeof(seconds)) && seconds == 120) {
++			uint64_t hz, first, tick;
++			__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
++			if (hz == 19200000) {
++				printf("PLR restart returned. PSCI reset in 120s\n");
++				__asm__ volatile("mrs %0, cntpct_el0" : "=r"(first));
++				do {
++					__asm__ volatile("yield\nmrs %0, cntpct_el0" : "=r"(tick));
++				} while (tick - first < hz * seconds);
++				/* ArmDTPlatform::platformStageReset uses this SMC conduit. */
++				register uint64_t x0 __asm__("x0") = 0x84000009;
++				register uint64_t x1 __asm__("x1") = 0;
++				register uint64_t x2 __asm__("x2") = 0;
++				register uint64_t x3 __asm__("x3") = 0;
++				__asm__ volatile("dsb sy\nsmc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
++				    : : "memory", "cc", "x4", "x5", "x6", "x7", "x8", "x9",
++				    "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
++			}
++		}
++#endif
+ 	} else {
+ 		printf("CPU halted\n");
+ 		PEHaltRestart(kPEHaltCPU);

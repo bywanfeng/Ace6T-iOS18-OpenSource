@@ -1,0 +1,52 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2078,10 +2078,32 @@
+ 		assert(segLASTB);                                                      // kernel LAST can be empty, but it must have
+ 		                                                                       // a valid address for computations below.
+ 
+-		assert(segKCTEXTEXECB <= segLASTB);                                    // KC TEXT_EXEC must contain kernel LAST
+-		assert(segKCTEXTEXECB + segSizeKCTEXTEXEC >= segLASTB + segSizeLAST);
+-		segPLKTEXTEXECB = segLASTB + segSizeLAST;
+-		segSizePLKTEXTEXEC = segSizeKCTEXTEXEC - (segPLKTEXTEXECB - segKCTEXTEXECB);
++		/* PLR110 fileset: retained kexts can occupy the original text span.
++		 * Only accept a split placement when both extra root mappings exactly
++		 * describe the native executable, its KLD and its empty LAST marker.
++		 * Leave the standard contained case and all other checks intact. */
++		unsigned long deferred_size = 0, deferred_kld_size = 0;
++		vm_offset_t deferred = (vm_offset_t)getsegdatafromheader(kc_mh, "__KERN_TEXT_EXEC", &deferred_size);
++		vm_offset_t deferred_kld = (vm_offset_t)getsegdatafromheader(kc_mh, "__KERN_KLD", &deferred_kld_size);
++		if (deferred || deferred_kld) {
++			if (!segKCTEXTEXECB || !segSizeKCTEXTEXEC || !deferred || !deferred_size ||
++			    !deferred_kld || !deferred_kld_size || segSizeLAST ||
++			    deferred != segTEXTEXECB || deferred_size != segSizeTEXTEXEC ||
++			    deferred_kld != segKLDB || deferred_kld_size != segSizeKLD ||
++			    deferred < segKCTEXTEXECB || deferred - segKCTEXTEXECB < segSizeKCTEXTEXEC ||
++			    deferred_kld < deferred || deferred_kld - deferred != deferred_size ||
++			    segLASTB < deferred_kld || segLASTB - deferred_kld != deferred_kld_size ||
++			    ((deferred | deferred_kld | segLASTB) & PAGE_MASK)) {
++				panic("PLR110: inconsistent fileset executable layout");
++			}
++			segPLKTEXTEXECB = segKCTEXTEXECB;
++			segSizePLKTEXTEXEC = segSizeKCTEXTEXEC;
++		} else {
++			assert(segKCTEXTEXECB <= segLASTB);
++			assert(segKCTEXTEXECB + segSizeKCTEXTEXEC >= segLASTB + segSizeLAST);
++			segPLKTEXTEXECB = segLASTB + segSizeLAST;
++			segSizePLKTEXTEXEC = segSizeKCTEXTEXEC - (segPLKTEXTEXECB - segKCTEXTEXECB);
++		}
+ 
+ 		// fileset has kext PLK_DATA_CONST under kernel collection DATA_CONST following kernel's LASTDATA_CONST
+ 		segKCDATACONSTB = (vm_offset_t) getsegdatafromheader(kc_mh,            "__DATA_CONST", &segSizeKCDATACONST);
+@@ -2258,6 +2280,12 @@
+ 	if (kernel_mach_header_is_in_fileset(&_mh_execute_header)) {
+ 		vm_kernel_etext = segTEXTEXECB + segSizeTEXTEXEC;
+ 		vm_kernel_slid_top = vm_slinkedit;
++		if (vm_kernel_etext > vm_kernel_slid_top) {
++			vm_kernel_slid_top = vm_kernel_etext;
++		}
++		if (edata > vm_kernel_slid_top) {
++			vm_kernel_slid_top = edata;
++		}
+ 	} else {
+ 		assert(segDATACONSTB == segTEXTB + segSizeTEXT);
+ 		assert(segTEXTEXECB == segDATACONSTB + segSizeDATACONST);

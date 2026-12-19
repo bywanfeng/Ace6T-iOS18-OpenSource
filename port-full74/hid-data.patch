@@ -1,0 +1,54 @@
+--- a/fileset_segmented.py
++++ b/fileset_segmented.py
+@@ -58,8 +58,51 @@
+         self.table_cursor = at + len(blob)
+         return at
+ 
++    def plr_family_data(self, owner, required, report_key):
++        """Keep absolute family data imports in the fileset slide."""
++        if self.closure is None or owner not in self.closure:
++            raise ValueError('PLR requires retained '+owner)
++        family = Image(self.cache.data, self.cache.entries[owner][1])
++        values = self.native.absolute_symbols()
++        got, = [s for s in self.native.sections if (s['segment'], s['name']) == ('__DATA_CONST', '__got')]
++        slots = {}
++        for name, expected in required.items():
++            target = values[name]
++            section = family.section(target)
++            if not section or (section['segment'], section['name']) != expected or target % 8:
++                raise ValueError('Unexpected board data owner for ' + name)
++            source, = [at for at in range(got['va'], got['va'] + got['size'], 8)
++                       if self.native.read(at, 8) == struct.pack('<Q', target)]
++            site = self.layout.translate(source)
++            if site in self.native_pointers or site in slots or site % 8:
++                raise ValueError('Board GOT must have an unclaimed pointer slot')
++            slots[site] = (target, 0, None, None, None)
++        self.native_pointers.update(slots)
++        self.report[report_key] = {hex(site): hex(v[0]) for site, v in slots.items()}
++
+     def rewrite_native_chains(self):
+         self.native_pointers, counts = relocate_native(self.data, self.layout)
++        self.plr_family_data('com.apple.iokit.IOHIDFamily', {
++            '__ZN11IOHIDDevice10gMetaClassE': ('__DATA', '__common'),
++            '__ZTV11IOHIDDevice': ('__DATA_CONST', '__const')}, 'plr_hid_data')
++        self.plr_family_data('com.apple.iokit.IOMobileGraphicsFamily', {
++            '__ZN25IOMobileFramebufferLegacy10gMetaClassE': ('__DATA', '__common'),
++            '__ZTV25IOMobileFramebufferLegacy': ('__DATA_CONST', '__const')}, 'plr_display_data')
++        self.plr_family_data('com.apple.driver.ApplePMGR', {
++            '__ZN9ApplePMGR10gMetaClassE': ('__DATA', '__common')}, 'plr_power_data')
++        self.plr_family_data('com.apple.driver.AppleARMPlatform', {
++            '__ZN16AppleARMIODevice10gMetaClassE': ('__DATA', '__common')}, 'plr_watchdog_data')
++        self.plr_family_data('com.apple.iokit.IOCryptoAcceleratorFamily', {
++            '__ZN16IOAESAccelerator10gMetaClassE': ('__DATA', '__common')}, 'plr_aes_data')
++        self.plr_family_data('com.apple.iokit.IOGPUFamily', {
++            '__ZN15IOAcceleratorES10gMetaClassE': ('__DATA', '__common')}, 'plr_accel_data')
++        # 19.2 MHz gives a 625/12 timebase. Compute both sides at 64 bits.
++        # Keep the original comparison and its failure path.
++        at = self.cache.offset(0xfffffff00888f5ec, 4)
++        if self.data[at-8:at+12].hex() != 'e8274729c87e089b297d171b1f0109eba1790054':
++            raise ValueError('Unexpected D74AP timer frequency comparison')
++        struct.pack_into('<I', self.data, at, 0x9bb77d29)  # umull x9,w9,w23
++        self.report['plr_timer_clock'] = '19.2MHz 64-bit product'
+         self.original_branches = relocate_original_stubs(self.data, self.layout)
+         self.report['native_original_branches_rebound'] = len(self.original_branches)
+         self.report['native_split_relocations'] = dict(counts)

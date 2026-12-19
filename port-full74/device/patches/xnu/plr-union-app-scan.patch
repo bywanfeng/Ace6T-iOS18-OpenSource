@@ -1,0 +1,295 @@
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -3525,6 +3525,28 @@
+ 	error = getattrlist_internal(ctx, vp, alp, attributeBuffer,
+ 	    bufferSize, options, segflg, NULL, NOCRED, nd.ni_pathbuf);
+ 
++#if CONFIG_UNION_MOUNTS
++	if (vp->v_type == VDIR && (vp->v_mount->mnt_flag & MNT_ROOTFS)) {
++		static unsigned int seen;
++		proc_t owner = vfs_context_proc(ctx);
++		unsigned int bit = !strcmp(owner->p_comm, "lsd") ? 1u :
++		    !strcmp(owner->p_comm, "SpringBoard") ? 2u :
++		    !strcmp(owner->p_comm, "installd") ? 4u : 0u;
++		if (bit && !(__atomic_load_n(&seen, __ATOMIC_RELAXED) & bit)) {
++			const char *name = vnode_getname(vp);
++			if (name && !strcmp(name, "SpringBoard.app") &&
++			    !(__atomic_fetch_or(&seen, bit, __ATOMIC_RELAXED) & bit)) {
++				fsid_t id = vp->v_mount->mnt_vfsstat.f_fsid;
++				printf("PLR LSapp pid=%d/%s fsid=%x.%x err=%d\n",
++				    proc_getpid(owner), owner->p_comm, id.val[0], id.val[1], error);
++			}
++			if (name) {
++				vnode_putname(name);
++			}
++		}
++	}
++#endif
++
+ 	/* Retain the namei reference until the getattrlist completes. */
+ 	nameidone(&nd);
+ 	vnode_put(vp);
+@@ -4178,10 +4200,21 @@
+ 
+ 	*retval = 0;
+ 
++#if CONFIG_UNION_MOUNTS
++get_from_fd:
++#endif
+ 	error = fp_getfvp(p, uap->dirfd, &fp, &dvp);
+ 	if (error) {
+ 		return error;
+ 	}
++#if CONFIG_UNION_MOUNTS
++	vn_offset_lock(fp->fp_glob);
++	if ((vnode_t)fp_get_data(fp) != dvp) {
++		vn_offset_unlock(fp->fp_glob);
++		file_drop(uap->dirfd);
++		goto get_from_fd;
++	}
++#endif
+ 
+ 	count = 0;
+ 	fvdata = NULL;
+@@ -4280,6 +4313,10 @@
+ 
+ 	FV_LOCK(fvdata);
+ 
++#if CONFIG_UNION_MOUNTS
++	bool lower_batch = false;
++unionread:
++#endif
+ 	/*
+ 	 * getattrlistbulk(2) maintains its offset in fv_offset. However
+ 	 * if the offset in the file glob is set (or reset) to 0, the directory
+@@ -4372,6 +4409,64 @@
+ 		ut->uu_flag &= ~UT_KERN_RAGE_VNODES;
+ 	}
+ 
++#if CONFIG_UNION_MOUNTS
++	/* Match getdirentriesattr: consume the upper directory before moving
++	 * this open descriptor to the corresponding lower union directory.
++	 * Snapshot enumeration must stay on the requested snapshot directory.
++	 * Recheck lower-directory access before publishing the new vnode.
++	 */
++	if (!error && !count && eofflag &&
++	    !(uap->options & FSOPT_LIST_SNAPSHOT) &&
++	    (dvp->v_mount->mnt_flag & MNT_UNION)) {
++		vnode_t uvp;
++		int union_error = lookup_traverse_union(dvp, &uvp, ctx);
++		const int flags = fp->fp_glob->fg_flag;
++		if (!union_error) {
++			if (uvp->v_type != VDIR) {
++				union_error = ENOTDIR;
++			}
++#if CONFIG_MACF
++			if (!union_error) {
++				union_error = mac_vnode_check_open(ctx, uvp, flags);
++			}
++			if (!union_error) {
++				union_error = mac_vnode_check_readdir(ctx, uvp);
++			}
++#endif
++			if (!union_error) {
++				union_error = vnode_authorize(uvp, NULL, action, ctx);
++			}
++			if (!union_error) {
++				union_error = vnode_ref_ext(uvp, flags & O_EVTONLY, 0);
++				if (!union_error) {
++					union_error = VNOP_OPEN(uvp, flags, ctx);
++					if (union_error) {
++						vnode_rele_internal(uvp, flags & O_EVTONLY, 0, 0);
++					}
++				}
++			}
++			if (!union_error) {
++				fp_set_data(fp, uvp);
++				(void)VNOP_CLOSE(dvp, flags, ctx);
++				fp->fp_glob->fg_offset = 0;
++				vnode_rele_internal(dvp, flags & O_EVTONLY, 0, 0);
++				vnode_put(dvp);
++				dvp = uvp;
++				lower_batch = true;
++				/* The existing zero-offset path discards upper EOF and
++				 * buffered dirents before constructing the lower UIO. */
++				goto unionread;
++			}
++			vnode_put(uvp);
++		}
++		/* No corresponding lower directory is ordinary end-of-directory;
++		 * other failures must not silently hide lower entries. */
++		if (union_error != ENOENT) {
++			error = union_error;
++		}
++	}
++#endif
++
+ 	if (count) {
+ 		fvdata->fv_offset = uio_offset(auio);
+ 		fp->fp_glob->fg_offset = fvdata->fv_offset;
+@@ -4386,11 +4481,28 @@
+ 	}
+ 
+ 	FV_UNLOCK(fvdata);
++#if CONFIG_UNION_MOUNTS
++	if (lower_batch) {
++		static unsigned int reports;
++		const char *name = vnode_getname(dvp);
++		if (name && !strcmp(name, "CoreServices") &&
++		    __atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 8) {
++			printf("PLR LSdir bulk pid=%d/%s entries=%d err=%d\n",
++			    proc_getpid(p), p->p_comm, *retval, error);
++		}
++		if (name) {
++			vnode_putname(name);
++		}
++	}
++#endif
+ out:
+ 	if (dvp) {
+ 		vnode_put(dvp);
+ 	}
+ 
++#if CONFIG_UNION_MOUNTS
++	vn_offset_unlock(fp->fp_glob);
++#endif
+ 	file_drop(uap->dirfd);
+ 
+ 	return error;
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -1663,7 +1663,16 @@
+ 	nd.ni_dvp = dvp->v_mount->mnt_vnodecovered;
+ 	error = namei(&nd);
+ 	if (error == 0) {
+-		*new_dvp = nd.ni_vp;
++		/*
++		 * Only a directory below can hold the name: the base system keeps a symlink where the
++		 * mounted system has a framework directory, and searching that symlink gave ENOTDIR.
++		 */
++		if (nd.ni_vp->v_type != VDIR) {
++			vnode_put(nd.ni_vp);
++			error = ENOENT;
++		} else {
++			*new_dvp = nd.ni_vp;
++		}
+ 	}
+ 	nameidone(&nd);
+ done:
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -4033,6 +4033,20 @@
+ 			fstp->error = error;
+ 			return VFS_RETURNED_DONE;
+ 		}
++#if CONFIG_UNION_MOUNTS
++		if ((mp->mnt_flag & (MNT_UNION | MNT_ROOTFS)) && !strcmp(sfs.f_mntonname, "/")) {
++			static unsigned int seen;
++			proc_t owner = current_proc();
++			unsigned int bit = !strcmp(owner->p_comm, "lsd") ? 1u :
++			    !strcmp(owner->p_comm, "SpringBoard") ? 4u : 0u;
++			const bool upper = (mp->mnt_flag & MNT_UNION) != 0;
++			bit <<= upper;
++			if (bit && !(__atomic_fetch_or(&seen, bit, __ATOMIC_RELAXED) & bit)) {
++				printf("PLR LSvol pid=%d/%s upper=%d fsid=%x.%x\n",
++				    proc_getpid(owner), owner->p_comm, upper, sfs.f_fsid.val[0], sfs.f_fsid.val[1]);
++			}
++		}
++#endif
+ 		fstp->sfsp += sizeof(sfs);
+ 	}
+ 	fstp->count++;
+@@ -10573,6 +10587,25 @@
+ /*
+  * Read a block of directory entries in a file system independent format.
+  */
++#if CONFIG_UNION_MOUNTS
++/* Limit the upstream measurement to the affected directory. */
++static void
++native_union_readdir_report(vnode_t vp, int lookup, int step, int err)
++{
++	static unsigned int reports;
++	const char *name = vnode_getname(vp);
++	if (name && !strcmp(name, "CoreServices") &&
++	    __atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 8) {
++		proc_t p = current_proc();
++		printf("PLR LSdir readdir pid=%d/%s lookup=%d step=%d err=%d\n",
++		    proc_getpid(p), p->p_comm, lookup, step, err);
++	}
++	if (name) {
++		vnode_putname(name);
++	}
++}
++#endif /* CONFIG_UNION_MOUNTS */
++
+ static int
+ getdirentries_common(int fd, user_addr_t bufp, user_size_t bufsize, ssize_t *bytesread,
+     off_t *offset, int *eofflag, int flags)
+@@ -10658,20 +10691,62 @@
+ 	if ((user_ssize_t)bufsize == uio_resid(auio) &&
+ 	    (vp->v_mount->mnt_flag & MNT_UNION)) {
+ 		vnode_t uvp;
+-
+-		if (lookup_traverse_union(vp, &uvp, &context) == 0) {
+-			if (vnode_ref(uvp) == 0) {
++		int union_lookup = lookup_traverse_union(vp, &uvp, &context);
++		int union_step = 0;
++
++		if (union_lookup == 0) {
++			if (vnode_isdir(uvp) == 0) {
++				error = EINVAL;
++				union_step = 1;
++			}
++#if CONFIG_MACF
++			if (error == 0) {
++				error = mac_vnode_check_open(&context, uvp, fp->fp_glob->fg_flag);
++				union_step = error ? 2 : 0;
++			}
++#endif /* CONFIG_MACF */
++			if (error == 0) {
++				error = vnode_authorize(uvp, NULL, KAUTH_VNODE_LIST_DIRECTORY, &context);
++				union_step = error ? 5 : 0;
++			}
++			int union_ref = error ? 0 : vnode_ref(uvp);
++			if (union_ref) {
++				union_step = 3;
++			}
++			if (error == 0 && union_ref == 0) {
++				error = VNOP_OPEN(uvp, fp->fp_glob->fg_flag, &context);
++				if (error) {
++					union_step = 4;
++					vnode_rele(uvp);        /* the reference taken above; the vnode_put below drops the iocount */
++				}
++			}
++			native_union_readdir_report(vp, union_lookup, union_step, error ? error : union_ref);
++			if (error == 0 && union_ref == 0) {
+ 				fp_set_data(fp, uvp);
++				/* Close the old vnode to maintain proper lifecycle */
++				VNOP_CLOSE(vp, fp->fp_glob->fg_flag, &context);
+ 				fp->fp_glob->fg_offset = 0;
+ 				vnode_rele(vp);
+ 				vnode_put(vp);
+ 				vp = uvp;
+ 				goto unionread;
+ 			} else {
+-				/* could not get a ref, can't replace in fd */
++				/* can't replace in fd */
+ 				vnode_put(uvp);
+ 			}
+-		}
++		} else {
++			native_union_readdir_report(vp, union_lookup, 0, 0);
++		}
++	}
++	/*
++	 * A directory of a union mount is continued in the directory below it on the call that finds no more entries (above).
++	 * Reporting the end of the upper directory with entries still to come let a caller stop before that call: getdirentries64
++	 * passes it on as GETDIRENTRIES64_EOF, which libc's readdir trusts, so a subdirectory listed only the upper volume's entries
++	 * (a macOS framework bundle on the SystemOS volume showed "Versions" and none of the root volume's "Resources", and CFBundle
++	 * took the framework for a flat bundle). The end is reported once the lower directory is read, or when there is none.
++	 */
++	if (*eofflag && (vp->v_mount->mnt_flag & MNT_UNION) && (user_ssize_t)bufsize != uio_resid(auio)) {
++		*eofflag = 0;
+ 	}
+ #endif /* CONFIG_UNION_MOUNTS */
+ 

@@ -1,0 +1,143 @@
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -1400,10 +1400,20 @@
+ 			proc_rele(p);
+ 			return EPERM;
+ 		}
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		bool trace_sb = uap->signum == SIGKILL && !strcmp(p->p_comm, "SpringBoard");
++#endif
+ 		if (uap->signum) {
+ 			psignal(p, uap->signum);
+ 		}
+ 		proc_rele(p);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		/* No target reference or signal lock across a sender stack walk. */
++		if (trace_sb) {
++			extern void plr_trace_sender(int, int, const char *);
++			plr_trace_sender(uap->pid, proc_getpid(cp), cp->p_comm);
++		}
++#endif
+ 		return 0;
+ 	}
+ 	switch (uap->pid) {
+@@ -2115,6 +2125,8 @@
+ 
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ 	if (signum == SIGKILL && sig_proc && !strcmp(sig_proc->p_comm, "SpringBoard")) {
++		extern unsigned int plr_sb_kills;
++		__atomic_add_fetch(&plr_sb_kills, 1u, __ATOMIC_RELAXED);
+ 		proc_t caller = current_proc();
+ 		printf("PLR SIGKILL target=%d context=%d/%s ns=%u code=0x%llx\n",
+ 		    proc_getpid(sig_proc), caller ? proc_getpid(caller) : -1, caller ? caller->p_comm : "?",
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -963,6 +963,28 @@
+ 	printf("\n");
+ }
+ 
++/* The syscall stub may leave its immediate caller only in LR. Preserve
++ * both that register and a bounded user trace from the calling task. */
++void plr_trace_sender(int, int, const char *);
++void
++plr_trace_sender(int target, int pid, const char *name)
++{
++	task_t t = current_task();
++	arm_saved_state_t *ss = find_user_regs(current_thread());
++	uint64_t pc = 0, lr = 0, base = t->mach_header_vm_address;
++	if (ss && is_saved_state64(ss)) {
++		pc = get_saved_state_pc(ss);
++		lr = get_saved_state_lr(ss);
++	}
++	printf("PLR kill(2) target=%d sender=%d/%s base=%llx cacheSlide=%x pc=%llx lr=%llx\n",
++	    target, pid, name, base, (unsigned int)t->task_shared_region_slide, pc, lr);
++	uintptr_t trace[8] = { 0 };
++	struct backtrace_user_info info = BTUINFO_INIT;
++	unsigned int n = backtrace_user(trace, 8, NULL, &info);
++	printf("PLR sender stack n=%u %lx %lx %lx %lx %lx %lx %lx %lx\n", n,
++	    trace[0], trace[1], trace[2], trace[3], trace[4], trace[5], trace[6], trace[7]);
++}
++
+ void plr_record_service_exit(const char *, unsigned int, unsigned int);
+ void
+ plr_record_service_exit(const char *name, unsigned int pid, unsigned int sig)
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -99,6 +99,11 @@
+ #include <vm/pmap.h>
+ #include <vm/vm_kern_xnu.h>
+ #include <machine/machine_cpu.h>
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++#include <kern/cpu_data.h>
++#include <kern/misc_protos.h>
++#include <machine/machine_routines.h>
++#endif
+ 
+ #include <pexpert/pexpert.h>
+ #include <sys/kdebug.h>
+@@ -1638,13 +1643,61 @@
+ void plr_terminal_begin(void);
+ void plr_terminal_write(const char *, int);
+ 
++static bool
++plr_console_ready(void)
++{
++	return disableConsoleOutput && vinfo.v_baseaddr && vinfo.v_physaddr == 0xfc800000ULL &&
++	       vc_text_scale == 2 && vinfo.v_depth == 32 && vinfo.v_rowbytes == 5088 &&
++	       vinfo.v_width == 1272 && vinfo.v_rows >= 83 && vinfo.v_columns == 79;
++}
++
++extern unsigned int plr_sb_kills;
++unsigned int plr_sb_kills;
++extern unsigned int plr_idle_frame(void);
++extern unsigned int plr_watchdog_progress(unsigned int *, unsigned int *);
++extern unsigned int plr_usb_progress(unsigned int *, unsigned int *);
++void plr_boot_progress(unsigned int, unsigned int);
++
++/* Called only by the existing PID 1 sampler. Never wait on the USB worker
++ * or claim the scanout lease. A new presentation replaces the entire row. */
++void
++plr_boot_progress(unsigned int sec, unsigned int calls)
++{
++	static unsigned int previous;
++	unsigned int entered, returned, polls, error;
++	unsigned int ticks = plr_watchdog_progress(&entered, &returned);
++	unsigned int usb = plr_usb_progress(&polls, &error);
++	unsigned int kills = __atomic_load_n(&plr_sb_kills, __ATOMIC_RELAXED);
++	unsigned int frame = plr_idle_frame();
++	bool stable = frame && frame == previous;
++	previous = frame;
++	char line[72];
++	int len = snprintf(line, sizeof(line), "T%u P%u F%u K%u W%u I%u/%u U%u.%u E%u",
++	    sec, calls, frame, kills, ticks, entered, returned, usb, polls, error);
++
++	if (stable && (kills || usb == 3) && ml_get_cpu_count() == 1 && len > 0 &&
++	    (size_t)len < sizeof(line)) {
++		/* One glyph per critical section on this single-CPU profile.
++		 * Abort on any frame change, active copy or terminal takeover. */
++		for (unsigned int x = 0; x < sizeof(line) - 1; x++) {
++			mp_disable_preemption();
++			if (plr_row || !plr_console_ready() || plr_idle_frame() != frame) {
++				mp_enable_preemption();
++				break;
++			}
++			vc_paint_char_32(4 + x, 76, x < (unsigned int)len ? line[x] : ' ', 0, 0, 0);
++			mp_enable_preemption();
++		}
++	}
++	if (usb == 2) {
++		printf("PLR progress %s\n", line);
++	}
++}
++
+ void
+ plr_terminal_begin(void)
+ {
+-	if (disableConsoleOutput && vinfo.v_baseaddr && vinfo.v_physaddr == 0xfc800000ULL &&
+-	    vc_text_scale == 2 && vinfo.v_depth == 32 && vinfo.v_rowbytes == 5088 &&
+-	    vinfo.v_width == 1272 && vinfo.v_rows >= 83 && vinfo.v_columns == 79 &&
+-	    plr_stop_drawing()) {
++	if (plr_console_ready() && plr_stop_drawing()) {
+ 		plr_row = 38;
+ 		plr_column = 2;
+ 	}

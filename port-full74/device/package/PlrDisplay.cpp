@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <IOKit/IOLib.h>
+#include <kern/clock.h>
+#include <pexpert/pexpert.h>
+#include <pexpert/arm64/boot.h>
+#include "PlrDisplay.hpp"
+extern "C" void flush_dcache64(addr64_t,unsigned,int);
+namespace {
+using namespace plrdisplay;
+bool console(PE_Video &v){
+    const auto *args=static_cast<const boot_args *>(PE_state.bootArgs);
+    if(!args || PE_current_console(&v) || !v.v_display || v.v_rotate || v.v_depth!=32 ||
+       !layoutFor(v.v_width,v.v_height) ||
+       v.v_baseAddr!=args->Video.v_baseAddr || v.v_rowBytes!=args->Video.v_rowBytes ||
+       args->Video.v_width!=v.v_width || args->Video.v_height!=v.v_height ||
+       args->Video.v_depth!=32 || v.v_rowBytes>65536)return false;
+    return valid({v.v_baseAddr,v.v_rowBytes*v.v_height,v.v_rowBytes,unsigned(v.v_width),unsigned(v.v_height)},
+                 unsigned(v.v_width),unsigned(v.v_height));
+}
+unsigned drawing,posted;
+}
+extern "C" void plr_frame_overlay(void);
+extern "C" void plr_smp_report(void);
+// A busy writer must not hide previously completed copies from the sampler.
+extern "C" unsigned plr_frame_progress(unsigned *busy) {
+    *busy=__atomic_load_n(&drawing,__ATOMIC_ACQUIRE)==1u;
+    return __atomic_load_n(&posted,__ATOMIC_ACQUIRE);
+}
+// The legacy boot overlay is only active on the single-core profile. Never claim
+// the framebuffer here or make a presentation wait for diagnostics.
+extern "C" unsigned plr_idle_frame(void) {
+    if (__atomic_load_n(&drawing,__ATOMIC_ACQUIRE)) return 0;
+    return __atomic_load_n(&posted,__ATOMIC_ACQUIRE);
+}
+// At final reboot only, take the display if a completed frame replaced
+// the text console. A still active frame always wins.
+extern "C" bool plr_stop_drawing(void) {
+    unsigned idle=0;
+    return __atomic_load_n(&posted,__ATOMIC_ACQUIRE) &&
+        __atomic_compare_exchange_n(&drawing,&idle,2u,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
+bool plr_console_geometry(plrtouch::Layout &out){
+    PE_Video v{};
+    if(!console(v))return false;
+    out=*plrdisplay::layoutFor(v.v_width,v.v_height);
+    return true;
+}
+// Only kernel callers holding the exclusive scanout lease may present.
+// The source must remain pinned and immutable until return. No user client.
+IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t stride,IOMemoryDescriptor *allocation){
+    using namespace plrdisplay;
+    PE_Video v{};
+    if(!scan || !canvas || !console(v) || scan->getPhysicalAddress()!=v.v_baseAddr ||
+       scan->getLength()!=v.v_height*v.v_rowBytes || scan->getMemoryDescriptor()==canvas ||
+       stride<4*geometry.viewW || stride>65536 || (stride&3) ||
+       canvas->getLength()!=stride*geometry.viewH)return kIOReturnBadArgument;
+    unsigned idle=0;
+    if(!__atomic_compare_exchange_n(&drawing,&idle,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return kIOReturnBusy;
+    // Use the same read-only CPU view as UniXNU NativeLegacyDisplay.
+    // A write-combined IOSurface is expensive to read one pixel at a time.
+    const uint64_t start=mach_absolute_time();
+    auto *src=canvas->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
+    if(!src)src=canvas->map(kIOMapReadOnly);
+    uint64_t ready=start,finish=start;
+    unsigned mode=0;
+    bool scaled=false;
+    IOReturn status=kIOReturnNoMemory;
+    if(src){
+        Surface a{scan->getVirtualAddress(),scan->getLength(),v.v_rowBytes,unsigned(v.v_width),unsigned(v.v_height)};
+        Surface b{src->getVirtualAddress(),src->getLength(),stride,geometry.viewW,geometry.viewH};
+        size_t pos=0;
+        while(pos<b.bytes){
+            IOByteCount n=0;
+            auto pa=canvas->getPhysicalSegment(pos,&n,kIOMemoryMapperNone);
+            if(!pa || !n || n>b.bytes-pos || pa>UINT64_MAX-n ||
+               (pa<v.v_baseAddr+a.bytes && v.v_baseAddr<pa+n))break;
+            pos+=n;
+        }
+        mode=src->getMapOptions()&kIOMapCacheMask;
+        if(pos==b.bytes && valid(b,geometry.viewW,geometry.viewH) && src->getLength()>=b.bytes){
+            // The display rotates buffers. Invalidate the previous contents
+            // before sampling this pinned source, never the panel mapping.
+            if(mode==kIOMapCopybackCache)
+                flush_dcache64((addr64_t)b.base,(unsigned)b.bytes,false);
+            ready=mach_absolute_time();
+            scaled=plr_gpu_scale(allocation,a,b);
+            status=(scaled || render(a,b))?kIOReturnSuccess:kIOReturnBadArgument;
+        }else status=kIOReturnBadArgument;
+        // The scanout lease is still exclusive. Never write to the IOSurface.
+        if(status==kIOReturnSuccess)plr_frame_overlay();
+        __asm__ volatile("dsb sy" ::: "memory");
+        finish=mach_absolute_time();
+        src->release();
+    }
+    const unsigned frame=status==kIOReturnSuccess?__atomic_add_fetch(&posted,1u,__ATOMIC_RELEASE):0;
+    __atomic_store_n(&drawing,0u,__ATOMIC_RELEASE);
+    if(frame && (frame==1 || frame==16 || frame==64 || frame==128 || frame==512)){
+        uint64_t prep=0,copy=0,total=0;
+        absolutetime_to_nanoseconds(ready-start,&prep);
+        absolutetime_to_nanoseconds(finish-ready,&copy);
+        absolutetime_to_nanoseconds(mach_absolute_time()-start,&total);
+        if(frame==1 || frame==128)plr_smp_report();
+        IOLog("PLR copy F%u src=%x dst=%x prep_us=%llu copy_us=%llu total_us=%llu a829=%u\n",
+              frame,mode,unsigned(scan->getMapOptions()&kIOMapCacheMask),prep/1000,copy/1000,total/1000,unsigned(scaled));
+    }
+    return status;
+}

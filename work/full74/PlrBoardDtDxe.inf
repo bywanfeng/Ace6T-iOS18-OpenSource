@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+[Defines]
+  INF_VERSION = 0x0001001B
+  BASE_NAME = PlrBoardDtDxe
+  FILE_GUID = 1E0A4D74-B4D1-43AC-B9FE-A85256A4F308
+  MODULE_TYPE = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT = PlrBoardDtEntry
+
+[Sources]
+  PlrBoardDtDxe.c
+  DtFrameworkLibSupport.c
+  DTBExtnLib_blob.c
+  DTBExtnLib_driver.c
+  DTBExtnLib_node.c
+  DTBExtnLib_prop.c
+  DTBExtnLib_overlay.c
+  DTBExtnLib_create-dtb.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  MemoryAllocationLib
+  DebugLib
+  FdtLib
+  TimerLib
+  PrintLib
+
+[BuildOptions]
+  *_CLANGPDB_*_CC_FLAGS = -DTARGET_UEFI -mstrict-align
+
+[Depex]
+  TRUE

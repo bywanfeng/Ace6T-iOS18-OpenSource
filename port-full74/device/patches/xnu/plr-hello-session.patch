@@ -1,0 +1,139 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -951,28 +951,29 @@
+ /* The first abort is independent of a preceding exit(2) or SIGKILL.
+  * This path only runs in proc_prepareexit on the dying thread. Keep all
+  * user reads here. Panic replay only prints the already saved trace. */
+-static struct {
++struct plr_abort_record {
+ 	unsigned int state, pid, slide, n, truncated;
+ 	int err;
+ 	uint64_t mh;
+ 	uintptr_t pc[32];
+-} plr_sb_abort;
++};
++static struct plr_abort_record plr_sb_abort[4];
+ 
+ static void
+-plr_print_sb_abort(void)
+-{
+-	if (__atomic_load_n(&plr_sb_abort.state, __ATOMIC_ACQUIRE) != 2) {
++plr_print_sb_abort(const struct plr_abort_record *rec)
++{
++	if (__atomic_load_n(&rec->state, __ATOMIC_ACQUIRE) != 2) {
+ 		return;
+ 	}
+ 	printf("PLR SpringBoard pid=%u sig=6 base=%llx cacheSlide=%x n=%u err=%d trunc=%u\n",
+-	    plr_sb_abort.pid, plr_sb_abort.mh, plr_sb_abort.slide, plr_sb_abort.n,
+-	    plr_sb_abort.err, plr_sb_abort.truncated);
++	    rec->pid, rec->mh, rec->slide, rec->n,
++	    rec->err, rec->truncated);
+ 	/* A whole row per printf. Number and tag it so missing or interleaved
+ 	 * USB lines cannot advance a return address into the wrong slot. */
+-	for (unsigned int j = 0; j < plr_sb_abort.n; j += 4) {
+-		const uintptr_t *pc = plr_sb_abort.pc + j;
++	for (unsigned int j = 0; j < rec->n; j += 4) {
++		const uintptr_t *pc = rec->pc + j;
+ 		printf("PLR SBpc pid=%u i=%u %lx %lx %lx %lx\n",
+-		    plr_sb_abort.pid, j, pc[0], pc[1], pc[2], pc[3]);
++		    rec->pid, j, pc[0], pc[1], pc[2], pc[3]);
+ 	}
+ }
+ 
+@@ -1067,22 +1068,31 @@
+ plr_record_service_exit(const char *name, unsigned int pid, unsigned int sig)
+ {
+ 	if (sig == SIGABRT && !strcmp(name, "SpringBoard")) {
+-		unsigned int empty = 0;
+-		if (!__atomic_compare_exchange_n(&plr_sb_abort.state, &empty, 1, false,
+-		    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++		/* The first run may fail differently from its replacements. Keep
++		 * at most four distinct slots. Only the first is replayed on panic. */
++		struct plr_abort_record *rec = NULL;
++		for (unsigned int i = 0; i < sizeof(plr_sb_abort) / sizeof(plr_sb_abort[0]); ++i) {
++			unsigned int empty = 0;
++			if (__atomic_compare_exchange_n(&plr_sb_abort[i].state, &empty, 1,
++			    false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++				rec = &plr_sb_abort[i];
++				break;
++			}
++		}
++		if (!rec) {
+ 			return;
+ 		}
+ 		task_t t = current_task();
+-		plr_sb_abort.pid = pid;
+-		plr_sb_abort.mh = t->mach_header_vm_address;
+-		plr_sb_abort.slide = t->task_shared_region_slide;
++		rec->pid = pid;
++		rec->mh = t->mach_header_vm_address;
++		rec->slide = t->task_shared_region_slide;
+ 		struct backtrace_user_info info = BTUINFO_INIT;
+-		plr_sb_abort.n = backtrace_user(plr_sb_abort.pc, 32, NULL, &info);
+-		plr_sb_abort.err = info.btui_error;
+-		plr_sb_abort.truncated = !!(info.btui_info & BTI_TRUNCATED);
+-		__atomic_store_n(&plr_sb_abort.state, 2, __ATOMIC_RELEASE);
+-		plr_print_sb_abort();
+-		plr_sb_notes(pid, plr_sb_abort.slide);
++		rec->n = backtrace_user(rec->pc, 32, NULL, &info);
++		rec->err = info.btui_error;
++		rec->truncated = !!(info.btui_info & BTI_TRUNCATED);
++		__atomic_store_n(&rec->state, 2, __ATOMIC_RELEASE);
++		plr_print_sb_abort(rec);
++		plr_sb_notes(pid, rec->slide);
+ 		plr_display_summary();
+ 		return;
+ 	}
+@@ -1125,7 +1135,7 @@
+ 	plr_watchdog_summary();
+ 	plr_display_summary();
+ 	plr_usb_summary();
+-	plr_print_sb_abort();
++	plr_print_sb_abort(&plr_sb_abort[0]);
+ 	for (unsigned int i = 0; i < sizeof(plr_exits) / sizeof(plr_exits[0]); i++) {
+ 		plr_print_exit(i);
+ 	}
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1700,10 +1700,13 @@
+ }
+ 
+ void plr_boot_mark(unsigned int, unsigned int);
++/* Leave the UI surface alone while USB carries routine progress.
++ * Keep sleep, fatal and reboot text on the original console path. */
++extern int plr_usb_console_attached(void);
+ void
+ plr_boot_mark(unsigned int what, unsigned int value)
+ {
+-	if (!plr_irq_due || plr_row || !plr_console_ready() || !plr_idle_frame()) {
++	if (!plr_irq_due || plr_row || !plr_console_ready() || plr_usb_console_attached() || !plr_idle_frame()) {
+ 		return;
+ 	}
+ 	if (what == 'S' || what == 's') {
+@@ -1722,7 +1725,7 @@
+ plr_irq_mark(void)
+ {
+ 	static unsigned int digit;
+-	if (plr_row || !plr_console_ready() || !plr_idle_frame()) {
++	if (plr_row || !plr_console_ready() || plr_usb_console_attached() || !plr_idle_frame()) {
+ 		return;
+ 	}
+ 	digit = (digit + 1) % 10;
+@@ -1760,7 +1763,7 @@
+ plr_frame_overlay(void)
+ {
+ 	char line[sizeof(plr_overlay)];
+-	if (plr_row || !plr_console_ready() || ml_get_cpu_count() != 1) {
++	if (plr_row || !plr_console_ready() || ml_get_cpu_count() != 1 || plr_usb_console_attached()) {
+ 		return;
+ 	}
+ 	mp_disable_preemption();
+@@ -1789,7 +1792,7 @@
+ 		    sec, frame, busy, usb, polls, error, irq);
+ 	}
+ 
+-	if (ml_get_cpu_count() == 1 && len > 0 && (size_t)len < sizeof(line)) {
++	if (usb != 2 && ml_get_cpu_count() == 1 && len > 0 && (size_t)len < sizeof(line)) {
+ 		mp_disable_preemption();
+ 		if (sec < 300) {
+ 			memcpy(plr_overlay, line, sizeof(line));
