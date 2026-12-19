@@ -1,0 +1,548 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 793ed07..0a54d35 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -961,6 +961,12 @@ plr_boot_name(proc_t p)
+ 	    !strcmp(n, "keybagd") || !strcmp(n, "runningboardd") ||
+ 	    !strcmp(n, "cfprefsd") || !strcmp(n, "containermanagerd") ||
+ 	    !strcmp(n, "locationd") || !strcmp(n, "CommCenter") ||
++	    !strcmp(n, "Measure") || !strcmp(n, "Compass") || !strcmp(n, "arkitd") ||
++	    !strcmp(n, "Camera") || !strcmp(n, "cameracaptured") || !strcmp(n, "VoiceMemos") ||
++	    !strcmp(n, "MobilePhone") || !strcmp(n, "Preferences") || !strcmp(n, "wifid") ||
++	    !strcmp(n, "mediaserverd") || !strcmp(n, "fuxi-logdump") || !strcmp(n, "ace6t-wifi-dhcp") ||
++	    !strcmp(n, "iconservicesagent") || !strcmp(n, "PerfPowerServices") ||
++	    !strcmp(n, "PerfPowerServicesExtended") || !strcmp(n, "configd") ||
+ 	    !strcmp(n, "thermalmonitord") || !strcmp(n, "audiomxd") || !strcmp(n, "watchdogd") ||
+ 	    !strcmp(n, "datamigratorhelper") || !strcmp(n, "com.apple.datamigrator") ||
+ 	    !strcmp(n, "com.apple.migrationpluginwrapper")) {
+@@ -7693,6 +7699,475 @@ plr_mount_staged_apps(proc_t p, user_addr_t scratch, dev_t os_dev)
+ 	return err;
+ }
+ 
++/* Boot-time NGPUADD2 unpacker and read-only bindfs overlays for owner-supplied
++ * PLR110 addons (WCN7750/ADSP firmware, Turnip Metal bundle, Audio HAL, and
++ * trust-cached helper binaries). Reuses plr_bindfs_boot_mount around each
++ * mount() call only. Missing addons or refused mounts record status and never
++ * panic. Code in overlaid directories still requires trust-cache validation. */
++extern volatile int plr_bindfs_boot_mount;
++extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute__((weak_import));
++volatile int native_ace6t_audio_mount_stage = 0;
++volatile int native_ace6t_audio_mount_status = -1;
++volatile int plr_addon_ext_stage = 0, plr_addon_ext_status = -1;
++volatile int plr_addon_bin_stage = 0, plr_addon_bin_status = -1;
++volatile int plr_addon_daemons_stage = 0, plr_addon_daemons_status = -1;
++volatile int plr_addon_xpc_stage = 0, plr_addon_xpc_status = -1;
++volatile int plr_addon_files = -1;
++volatile int plr_addon_written = 0;
++volatile int plr_addon_same = 0;
++volatile int plr_addon_failed = 0;
++volatile int plr_addon_error = 0;
++
++#include <libkern/zlib.h>
++
++static voidpf
++plr_gpu_addon_zalloc(voidpf opaque __unused, uInt items, uInt size)
++{
++	size_t bytes = (size_t)items * size + 16;
++	uint8_t *block = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
++	if (!block) {
++		return Z_NULL;
++	}
++	memcpy(block, &bytes, sizeof(bytes));
++	return block + 16;
++}
++
++static void
++plr_gpu_addon_zfree(voidpf opaque __unused, voidpf address)
++{
++	uint8_t *block = (uint8_t *)address - 16;
++	size_t bytes = 0;
++	memcpy(&bytes, block, sizeof(bytes));
++	kfree_data(block, bytes);
++}
++
++static int
++plr_gpu_addon_inflate(const uint8_t *packed, uint64_t packed_size, uint8_t *data, uint64_t size)
++{
++	z_stream stream;
++	memset(&stream, 0, sizeof(stream));
++	stream.zalloc = plr_gpu_addon_zalloc;
++	stream.zfree = plr_gpu_addon_zfree;
++	stream.next_in = (Bytef *)(uintptr_t)packed;
++	stream.avail_in = (uInt)packed_size;
++	stream.next_out = data;
++	stream.avail_out = (uInt)size;
++	if (inflateInit(&stream) != Z_OK) {
++		return ENOMEM;
++	}
++	int result = inflate(&stream, Z_FINISH);
++	inflateEnd(&stream);
++	return result == Z_STREAM_END && stream.total_out == size && !stream.avail_in ? 0 : EINVAL;
++}
++
++static int
++plr_gpu_addon_equal(vnode_t vp, const uint8_t *data, uint64_t size, uint32_t mode, vfs_context_t ctx)
++{
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_data_size);
++	VATTR_WANTED(&va, va_mode);
++	if (vnode_getattr(vp, &va, ctx) || va.va_data_size != size || (va.va_mode & 07777) != mode) {
++		return 0;
++	}
++	const uint32_t chunk = 1024 * 1024;
++	uint8_t *buffer = kalloc_data(chunk, Z_WAITOK);
++	if (!buffer) {
++		return 0;
++	}
++	int equal = 1;
++	for (uint64_t at = 0; equal && at < size; at += chunk) {
++		int length = (int)(size - at < chunk ? size - at : chunk), resid = 0;
++		if (vn_rdwr(UIO_READ, vp, (caddr_t)buffer, length, (off_t)at, UIO_SYSSPACE, IO_NOAUTH,
++		    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx)) || resid ||
++		    memcmp(buffer, data + at, length)) {
++			equal = 0;
++		}
++	}
++	kfree_data(buffer, chunk);
++	return equal;
++}
++
++static int
++plr_gpu_addon_write(const char *path, const uint8_t *data, uint64_t size, uint32_t mode, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	int error = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (!error) {
++		int equal = plr_gpu_addon_equal(vp, data, size, mode, ctx);
++		vnode_close(vp, FREAD, ctx);
++		vp = NULLVP;
++		if (equal) {
++			return -1;
++		}
++	}
++	error = vnode_open(path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, (int)mode, 0, &vp, ctx);
++	if (error) {
++		return error;
++	}
++	int resid = 0;
++	error = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)data, (int)size, 0, UIO_SYSSPACE,
++	    IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++	if (!error && resid) {
++		error = EIO;
++	}
++	if (!error) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_uid, 0);
++		VATTR_SET(&va, va_gid, 0);
++		VATTR_SET(&va, va_mode, mode);
++		/* Kernel vnode_open does not finish O_TRUNC on the non-compound path. */
++		VATTR_SET(&va, va_data_size, size);
++		error = vnode_setattr(vp, &va, ctx);
++	}
++	if (!error) {
++		error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++	}
++	int close_error = vnode_close(vp, FWRITE, ctx);
++	return error ? error : close_error;
++}
++
++static int
++plr_gpu_addon_parents(proc_t p, user_addr_t scratch, const char *path)
++{
++	char parent[192];
++	strlcpy(parent, path, sizeof(parent));
++	for (size_t i = sizeof("/private/var/ngpu") - 1; parent[i]; ++i) {
++		if (parent[i] != '/') {
++			continue;
++		}
++		parent[i] = 0;
++		struct mkdir_args request = {.path = scratch + 0xc00, .mode = 0755};
++		int32_t result = 0;
++		int error = copyout(parent, request.path, i + 1);
++		if (!error) {
++			error = mkdir(p, &request, &result);
++		}
++		parent[i] = '/';
++		if (error && error != EEXIST) {
++			return error;
++		}
++	}
++	return 0;
++}
++
++static void
++plr_gpu_addon_unpack(proc_t p, user_addr_t scratch)
++{
++	const uint8_t *addon = NULL;
++	uint64_t bytes = 0;
++	if (!native_ram_block_gpu_addon || !native_ram_block_gpu_addon(&addon, &bytes)) {
++		return;
++	}
++	uint32_t count = 0;
++	uint64_t total = 0;
++	if (bytes < 24 || memcmp(addon, "NGPUADD2", 8)) {
++		plr_addon_error = EINVAL;
++		printf("PLR addon unpack bad header bytes=%llu\n", (unsigned long long)bytes);
++		return;
++	}
++	memcpy(&count, addon + 8, 4);
++	memcpy(&total, addon + 16, 8);
++	if (total != bytes || !count || count > 4096) {
++		plr_addon_error = EINVAL;
++		printf("PLR addon unpack bad count=%u total=%llu bytes=%llu\n",
++		    count, (unsigned long long)total, (unsigned long long)bytes);
++		return;
++	}
++	/* Validate every entry before writing anything. */
++	uint64_t at = 24;
++	for (uint32_t i = 0; i < count; ++i) {
++		uint32_t name_bytes = 0, mode = 0;
++		uint64_t size = 0, packed = 0;
++		if (bytes - at < 24) {
++			plr_addon_error = EINVAL;
++			return;
++		}
++		memcpy(&name_bytes, addon + at, 4);
++		memcpy(&mode, addon + at + 4, 4);
++		memcpy(&size, addon + at + 8, 8);
++		memcpy(&packed, addon + at + 16, 8);
++		at += 24;
++		uint64_t name_padded = (name_bytes + 7) & ~7ULL, size_padded = (packed + 7) & ~7ULL;
++		const char *name = (const char *)(addon + at);
++		if (name_bytes < 2 || name_bytes > 160 || bytes - at < name_padded ||
++		    name[name_bytes - 1] || strnlen(name, name_bytes) != name_bytes - 1 ||
++		    name[0] == '/' || (mode & ~0777) || size > INT32_MAX || !packed ||
++		    packed > INT32_MAX || bytes - at - name_padded < size_padded) {
++			plr_addon_error = EINVAL;
++			return;
++		}
++		for (uint32_t k = 0; k + 1 < name_bytes - 1; ++k) {
++			if (name[k] == '.' && name[k + 1] == '.') {
++				plr_addon_error = EINVAL;
++				return;
++			}
++		}
++		at += name_padded + size_padded;
++	}
++	if (at != bytes) {
++		plr_addon_error = EINVAL;
++		return;
++	}
++	plr_addon_files = (int)count;
++	vfs_context_t ctx = vfs_context_current();
++	char path[192];
++	at = 24;
++	for (uint32_t i = 0; i < count; ++i) {
++		uint32_t name_bytes = 0, mode = 0;
++		uint64_t size = 0, packed = 0;
++		memcpy(&name_bytes, addon + at, 4);
++		memcpy(&mode, addon + at + 4, 4);
++		memcpy(&size, addon + at + 8, 8);
++		memcpy(&packed, addon + at + 16, 8);
++		at += 24;
++		const char *name = (const char *)(addon + at);
++		at += (name_bytes + 7) & ~7ULL;
++		snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
++		uint8_t *data = kalloc_data(size ? size : 1, Z_WAITOK);
++		int error = data ? plr_gpu_addon_inflate(addon + at, packed, data, size) : ENOMEM;
++		if (!error) {
++			error = plr_gpu_addon_write(path, data, size, mode, ctx);
++			if (error == ENOENT && !(error = plr_gpu_addon_parents(p, scratch, path))) {
++				error = plr_gpu_addon_write(path, data, size, mode, ctx);
++			}
++		}
++		if (data) {
++			kfree_data(data, size ? size : 1);
++		}
++		if (error < 0) {
++			plr_addon_same++;
++		} else if (error) {
++			plr_addon_failed++;
++			plr_addon_error = error;
++		} else {
++			plr_addon_written++;
++		}
++		at += (packed + 7) & ~7ULL;
++	}
++	printf("PLR addon unpack files=%d wrote=%d same=%d failed=%d err=%d\n",
++	    plr_addon_files, plr_addon_written, plr_addon_same, plr_addon_failed, plr_addon_error);
++}
++
++static void
++plr_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset,
++    const char *source, size_t source_size,
++    const char *point, size_t point_size,
++    const char *check_lower, int expect_lower_hidden,
++    const char *own, int use_union,
++    volatile int *stage, volatile int *status)
++{
++	vnode_t probe = NULLVP;
++	int error;
++	*stage = 1;
++	error = vnode_lookup(source, 0, &probe, vfs_context_current());
++	if (error) {
++		*status = error;
++		return;
++	}
++	vnode_put(probe);
++	probe = NULLVP;
++	*stage = 2;
++	struct mount_args request = {
++		.type = scratch + offset,
++		.path = scratch + offset + 0x20,
++		.flags = use_union ? (MNT_RDONLY | MNT_UNION) : MNT_RDONLY,
++		.data = scratch + offset + 0x100,
++	};
++	int32_t result = 0;
++	if ((error = copyout("bindfs", request.type, 7)) ||
++	    (error = copyout(point, request.path, point_size)) ||
++	    (error = copyout(source, request.data, source_size))) {
++		*status = error;
++		return;
++	}
++	plr_bindfs_boot_mount = 1;
++	error = mount(p, &request, &result);
++	plr_bindfs_boot_mount = 0;
++	if (error) {
++		*status = error;
++		return;
++	}
++	*stage = 3;
++	error = vnode_lookup(own, 0, &probe, vfs_context_current());
++	if (!error) {
++		vnode_put(probe);
++		probe = NULLVP;
++		*stage = 4;
++		if (check_lower != NULL) {
++			int lower_err = vnode_lookup(check_lower, 0, &probe, vfs_context_current());
++			if (!lower_err) {
++				vnode_put(probe);
++				probe = NULLVP;
++			}
++			if (expect_lower_hidden ? (lower_err != 0) : (lower_err == 0)) {
++				*stage = 5;
++			} else {
++				error = expect_lower_hidden ? EEXIST : lower_err;
++			}
++		} else {
++			*stage = 5;
++		}
++	}
++	*status = error;
++}
++
++static void
++plr_gpu_addon_prepare(proc_t p, user_addr_t scratch, bool staged_apps)
++{
++	vnode_t probe = NULLVP;
++	vfs_context_t ctx = vfs_context_current();
++	plr_gpu_addon_unpack(p, scratch);
++
++	uint32_t gpu_addon = 0, camera = 0, audio_hal = 0, touch_job = 0, wifi_dhcp = 0, usb_debug = 0;
++	(void)PE_parse_boot_argn("gpu-addon", &gpu_addon, sizeof(gpu_addon));
++	(void)PE_parse_boot_argn("plr-camera", &camera, sizeof(camera));
++	(void)PE_parse_boot_argn("ace6t-audio-hal", &audio_hal, sizeof(audio_hal));
++	(void)PE_parse_boot_argn("ace6t-input-state-job", &touch_job, sizeof(touch_job));
++	(void)PE_parse_boot_argn("wd", &wifi_dhcp, sizeof(wifi_dhcp));
++	(void)PE_parse_boot_argn("qcom-usb-debug", &usb_debug, sizeof(usb_debug));
++
++	if (gpu_addon == 1 &&
++	    vnode_lookup("/private/var/ngpu/addons/NativeAdrenoMetal.bundle/Info.plist", 0, &probe, ctx) == 0) {
++		vnode_put(probe);
++		probe = NULLVP;
++		static const char src[] = "/private/var/ngpu/addons", dst[] = "/System/Library/Extensions";
++		plr_addon_mount(p, scratch, 0x400, src, sizeof(src), dst, sizeof(dst),
++		    "/System/Library/Extensions/AGXMetalG15.bundle", 0,
++		    "/System/Library/Extensions/NativeAdrenoMetal.bundle/Info.plist", 1,
++		    &plr_addon_ext_stage, &plr_addon_ext_status);
++		printf("PLR addon ext stage=%d status=%d\n", plr_addon_ext_stage, plr_addon_ext_status);
++	}
++
++	if (audio_hal == 1 &&
++	    vnode_lookup("/private/var/ngpu/audio/Ace6tAudio.driver/Info.plist", 0, &probe, ctx) == 0) {
++		vnode_put(probe);
++		probe = NULLVP;
++		static const char src[] = "/private/var/ngpu/audio", dst[] = "/System/Library/Audio/Plug-Ins/HAL";
++		/* Non-union mount hides AppleAOPAudioPlugin.driver from audiomxd/mediaserverd. */
++		plr_addon_mount(p, scratch, 0x600, src, sizeof(src), dst, sizeof(dst),
++		    "/System/Library/Audio/Plug-Ins/HAL/AppleAOPAudioPlugin.driver", 1,
++		    "/System/Library/Audio/Plug-Ins/HAL/Ace6tAudio.driver/Info.plist", 0,
++		    &native_ace6t_audio_mount_stage, &native_ace6t_audio_mount_status);
++		printf("PLR addon audio stage=%d status=%d\n",
++		    native_ace6t_audio_mount_stage, native_ace6t_audio_mount_status);
++	}
++
++	if ((touch_job == 1 || wifi_dhcp == 1 || usb_debug == 1) &&
++	    vnode_lookup("/private/var/ngpu/input-bin", 0, &probe, ctx) == 0) {
++		vnode_put(probe);
++		probe = NULLVP;
++		static const char src[] = "/private/var/ngpu/input-bin", dst[] = "/usr/bin";
++		const char *own = usb_debug == 1 ? "/usr/bin/fuxi-logdump" :
++		    touch_job == 1 ? "/usr/bin/ace6t-touch-state" : "/usr/bin/ace6t-wifi-dhcp";
++		plr_addon_mount(p, scratch, 0x800, src, sizeof(src), dst, sizeof(dst),
++		    "/usr/bin/brctl", 0, own, 1, &plr_addon_bin_stage, &plr_addon_bin_status);
++		printf("PLR addon bin stage=%d status=%d\n", plr_addon_bin_stage, plr_addon_bin_status);
++	}
++
++	if ((gpu_addon == 1 || touch_job == 1 || wifi_dhcp == 1 || usb_debug == 1) &&
++	    vnode_lookup("/private/var/ngpu/daemons", 0, &probe, ctx) == 0) {
++		vnode_put(probe);
++		probe = NULLVP;
++		static const char src[] = "/private/var/ngpu/daemons", dst[] = "/System/Library/LaunchDaemons";
++		const char *own = usb_debug == 1 ? "/System/Library/LaunchDaemons/org.unixnu.fuxi.logdump.plist" :
++		    touch_job == 1 ? "/System/Library/LaunchDaemons/org.unixnu.touch-state.plist" :
++		    wifi_dhcp == 1 ? "/System/Library/LaunchDaemons/org.unixnu.wifi-dhcp.plist" :
++		    "/System/Library/LaunchDaemons";
++		plr_addon_mount(p, scratch, 0xa00, src, sizeof(src), dst, sizeof(dst),
++		    "/System/Library/LaunchDaemons/com.apple.backboardd.plist", 0, own, 1,
++		    &plr_addon_daemons_stage, &plr_addon_daemons_status);
++		printf("PLR addon daemons stage=%d status=%d\n", plr_addon_daemons_stage, plr_addon_daemons_status);
++	}
++
++	if ((touch_job == 1 || wifi_dhcp == 1 || usb_debug == 1) &&
++	    vnode_lookup("/private/var/ngpu/xpc/launchd.plist", 0, &probe, ctx) == 0) {
++		vnode_put(probe);
++		probe = NULLVP;
++		static const char src[] = "/private/var/ngpu/xpc", dst[] = "/System/Library/xpc";
++		plr_addon_mount(p, scratch, 0x200, src, sizeof(src), dst, sizeof(dst),
++		    "/System/Library/xpc/foreground_user_endpoints.plist", 0,
++		    "/System/Library/xpc/launchd.plist", 1,
++		    &plr_addon_xpc_stage, &plr_addon_xpc_status);
++		printf("PLR addon xpc stage=%d status=%d\n", plr_addon_xpc_stage, plr_addon_xpc_status);
++	}
++
++	/* These mounts run synchronously. Reuse the same scratch region after
++	 * each return, keeping path and source within the PID 1 scratch page. */
++	if (camera == 1) {
++		static const char src[] = "/private/var/ngpu/camera";
++		static const char dst[] = "/System/Library/MediaCapture";
++		static const char cfg[] = "/private/var/ngpu/camera-d74";
++		static const char point[] = "/System/Library/PrivateFrameworks/CMCapture.framework/D74";
++		int stage = 0, status = 0;
++		plr_addon_mount(p, scratch, 0x400, cfg, sizeof(cfg), point, sizeof(point),
++		    NULL, 0, "/System/Library/PrivateFrameworks/CMCapture.framework/D74/AVCaptureSession.plist",
++		    0, &stage, &status);
++		printf("PLR addon camera config stage=%d status=%d\n", stage, status);
++		if (!status) {
++			plr_addon_mount(p, scratch, 0x400, src, sizeof(src), dst, sizeof(dst),
++			    NULL, 0, "/System/Library/MediaCapture/H13ISP.mediacapture", 0, &stage, &status);
++			printf("PLR addon camera HAL stage=%d status=%d\n", stage, status);
++		}
++	}
++	if (audio_hal == 1) {
++		static const char src[] = "/private/var/ngpu/audio-tunings", dst[] = "/Library/Audio/Tunings";
++		int stage = 0, status = 0;
++		plr_addon_mount(p, scratch, 0x400, src, sizeof(src), dst, sizeof(dst),
++		    "/Library/Audio/Tunings/D74", 0, "/Library/Audio/Tunings/AID0/VAD/graph_configurations.plist",
++		    1, &stage, &status);
++		printf("PLR addon tunings stage=%d status=%d\n", stage, status);
++	}
++	if (gpu_addon == 1) {
++#define PLR_D74_CA "/Library/Wallpaper/Collections/iPhone-D73-D74.wallpaperCollection/Wallpapers/" \
++	    "7600.Space_Black-D74.wallpaper/7600.DK_Background-430w-932h@3x~iphone.ca"
++		static const char src[] = "/private/var/ngpu/wallpaper", dst[] = PLR_D74_CA;
++		_Static_assert(sizeof(dst) <= 0xe0, "wallpaper path overlaps source");
++		int stage = 0, status = 0;
++		plr_addon_mount(p, scratch, 0x400, src, sizeof(src), dst, sizeof(dst),
++		    PLR_D74_CA "/assets/Black Mask.png", 0, PLR_D74_CA "/Background.png", 1, &stage, &status);
++		printf("PLR addon wallpaper stage=%d status=%d\n", stage, status);
++#undef PLR_D74_CA
++	}
++	if (staged_apps) {
++		/* A working bindfs upper says nothing about lower OS assets. These
++		 * are diagnostic lookups only, never gate PID 1 on an optional icon. */
++		static const char *const assets[] = {
++			"/Applications/Preferences.app/Info.plist",
++			"/Applications/Preferences.app/Assets.car",
++			"/Applications/Preferences.app/AppIcon60x60@2x.png",
++			"/System/Library/PreferenceBundles/BatteryUsageUI.bundle/BatteryUsageUI",
++			"/Applications/Camera.app/Info.plist",
++			"/Applications/Measure.app/Info.plist",
++		};
++		for (unsigned i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {
++			probe = NULLVP;
++			int rc = vnode_lookup(assets[i], VNODE_LOOKUP_NOFOLLOW, &probe, ctx);
++			if (!rc) {
++				vnode_put(probe);
++			}
++			printf("PLR asset %s rc=%d\n", assets[i], rc);
++		}
++		/* Do not let LaunchServices register the placeholder and the real
++		 * secure-capture extension together. Only use a newly created directory. */
++		static const char src[] = "/private/var/ngpu/empty-placeholders", dst[] = "/System/Library/AppPlaceholders";
++		struct mkdir_args req = {.path = scratch + 0xc00, .mode = 0755};
++		int32_t result = 0;
++		int stage = 0, status = copyout(src, req.path, sizeof(src));
++		if (!status) {
++			status = mkdir(p, &req, &result);
++		}
++		if (!status) {
++			plr_addon_mount(p, scratch, 0x400, src, sizeof(src), dst, sizeof(dst),
++			    "/System/Library/AppPlaceholders/Camera.app", 1, dst, 0, &stage, &status);
++		}
++		printf("PLR addon placeholders stage=%d status=%d\n", stage, status);
++	}
++	extern void ace6t_adsp_probe(void);
++	ace6t_adsp_probe();
++}
++
+ static int
+ plr_mount_group(proc_t p, user_addr_t scratch)
+ {
+@@ -7721,6 +8196,9 @@ plr_mount_group(proc_t p, user_addr_t scratch)
+ 	if (!err && PE_parse_boot_argn("plr-staged-apps", &staged_apps, sizeof(staged_apps)) &&
+ 	    staged_apps == 1) {
+ 		int staged_rc = plr_mount_staged_apps(p, scratch, dev[0]);
++		if (staged_rc) {
++			staged_apps = 0;
++		}
+ 		printf("PLR staged-apps bind=/Applications rc=%d\n", staged_rc);
+ 	}
+ 	if (!err) {
+@@ -7761,6 +8239,7 @@ plr_mount_group(proc_t p, user_addr_t scratch)
+ 				printf("PLR Data skip-setup rc=%d wrote=%u\n", skip_rc, wrote);
+ 			}
+ 		}
++		plr_gpu_addon_prepare(p, scratch, staged_apps == 1);
+ 	}
+ 	vnode_put(lower);
+ 	return err;
+@@ -8476,8 +8955,35 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	}
+ 
+ 	/* call the launch constraints hook */
++	/* Allow trust-cached PLR110 helper daemons when explicitly enabled by boot-arg. */
++	uint32_t ace6t_touch_helper = 0;
++	char ace6t_touch_path[MAXPATHLEN];
++	int ace6t_touch_path_length = sizeof(ace6t_touch_path);
++	boolean_t ace6t_touch_helper_launch =
++	    PE_parse_boot_argn("ace6t-input-state-job", &ace6t_touch_helper, sizeof(ace6t_touch_helper)) &&
++	    ace6t_touch_helper == 1 && imgp->ip_vp != NULLVP &&
++	    vn_getpath(imgp->ip_vp, ace6t_touch_path, &ace6t_touch_path_length) == 0 &&
++	    (strcmp(ace6t_touch_path, "/usr/bin/ace6t-touch-state") == 0 ||
++	    strcmp(ace6t_touch_path, "/private/var/ngpu/input-bin/ace6t-touch-state") == 0);
++	uint32_t ace6t_wifi_dhcp = 0;
++	int ace6t_wifi_path_length = sizeof(ace6t_touch_path);
++	boolean_t ace6t_wifi_dhcp_launch =
++	    PE_parse_boot_argn("wd", &ace6t_wifi_dhcp, sizeof(ace6t_wifi_dhcp)) &&
++	    ace6t_wifi_dhcp == 1 && imgp->ip_vp != NULLVP &&
++	    vn_getpath(imgp->ip_vp, ace6t_touch_path, &ace6t_wifi_path_length) == 0 &&
++	    (strcmp(ace6t_touch_path, "/usr/bin/ace6t-wifi-dhcp") == 0 ||
++	    strcmp(ace6t_touch_path, "/private/var/ngpu/input-bin/ace6t-wifi-dhcp") == 0);
++	uint32_t plr_logdump = 0;
++	int plr_logdump_path_length = sizeof(ace6t_touch_path);
++	boolean_t plr_logdump_launch =
++	    PE_parse_boot_argn("qcom-usb-debug", &plr_logdump, sizeof(plr_logdump)) &&
++	    plr_logdump == 1 && imgp->ip_vp != NULLVP &&
++	    vn_getpath(imgp->ip_vp, ace6t_touch_path, &plr_logdump_path_length) == 0 &&
++	    (strcmp(ace6t_touch_path, "/usr/bin/fuxi-logdump") == 0 ||
++	    strcmp(ace6t_touch_path, "/private/var/ngpu/input-bin/fuxi-logdump") == 0);
+ 	os_reason_t launch_constraint_reason;
+-	if ((error = mac_proc_check_launch_constraints(p, imgp, &launch_constraint_reason)) != 0) {
++	if (!ace6t_touch_helper_launch && !ace6t_wifi_dhcp_launch && !plr_logdump_launch &&
++	    (error = mac_proc_check_launch_constraints(p, imgp, &launch_constraint_reason)) != 0) {
+ 		signature_failure_reason = launch_constraint_reason;
+ 		goto done;
+ 	}

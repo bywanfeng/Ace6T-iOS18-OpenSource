@@ -11,6 +11,7 @@
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 
+#include "Ace6tPmicPower.h"
 #include "PlrGaugeBus.hpp"
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -30,12 +31,24 @@ constexpr unsigned kDesignCapacityMah = 8300;
 enum GaugeRegister : uint8_t {
     Temperature = 0x06, Voltage = 0x08, Flags = 0x0a,
     Remaining = 0x10, Full = 0x12, AverageCurrent = 0x14,
-    Cycles = 0x2a, Charge = 0x2c,
+    TimeToEmpty = 0x16, TimeToFull = 0x18, Cycles = 0x2a, Charge = 0x2c,
 };
+
+// Qualcomm returns the Linux power_supply_status enum for BATT_STATUS.
+enum PmicChargeStatus : uint32_t { ChargingFromPmic = 1, FullFromPmic = 4 };
+
+uint32_t adapterFamily(uint32_t type) {
+    constexpr int32_t families[] = {kIOPSFamilyCodeUSBUnknown, kIOPSFamilyCodeUSBHost,
+        kIOPSFamilyCodeUSBChargingPortDedicated, kIOPSFamilyCodeUSBChargingPortDownstream,
+        kIOPSFamilyCodeUSBChargingPort, kIOPSFamilyCodeUSBCTypeC, kIOPSFamilyCodeUSBCPD,
+        kIOPSFamilyCodeUSBCPD, kIOPSFamilyCodeUSBCPD, kIOPSFamilyCodeUSBCBrick};
+    return static_cast<uint32_t>(type < sizeof(families) / sizeof(families[0]) ?
+        families[type] : kIOPSFamilyCodeUSBUnknown);
+}
 
 struct GaugeReading {
     uint16_t temperature, voltage, flags, remaining, full, current;
-    uint16_t cycles, charge;
+    uint16_t timeToEmpty, timeToFull, cycles, charge;
 };
 
 class FuelGaugeBus {
@@ -65,6 +78,7 @@ public:
         const struct { GaugeRegister address; uint16_t &value; } words[] = {
             {Temperature, reading.temperature}, {Voltage, reading.voltage}, {Flags, reading.flags},
             {Remaining, reading.remaining}, {Full, reading.full}, {AverageCurrent, reading.current},
+            {TimeToEmpty, reading.timeToEmpty}, {TimeToFull, reading.timeToFull},
             {Cycles, reading.cycles}, {Charge, reading.charge},
         };
         for (const auto &word : words) {
@@ -89,6 +103,7 @@ class PlrBattery : public IOPMPowerSource {
     bool timerAdded = false;
     bool published = false;
     unsigned samples = 0, errors = 0, previous = UINT32_MAX;
+    unsigned previousPower = UINT32_MAX;
 
     void setPowerProperty(const char *name, OSObject *value) {
         const OSSymbol *key = OSSymbol::withCString(name);
@@ -100,6 +115,27 @@ class PlrBattery : public IOPMPowerSource {
         OSNumber *number = OSNumber::withNumber(value, 32);
         setPowerProperty(name, number);
         OSSafeReleaseNULL(number);
+    }
+
+    void publishAdapter(const Ace6tPmicPowerState &power, bool external) {
+        OSDictionary *adapter = OSDictionary::withCapacity(4);
+        if (!adapter) return;
+        const struct { const char *key; uint32_t value; } fields[] = {
+            {kIOPMPSAdapterDetailsFamilyKey, external ? adapterFamily(power.usbType) : 0u},
+            {kIOPMPSAdapterDetailsVoltage, power.millivolts},
+            {kIOPMPSAdapterDetailsAmperageKey, power.milliamps},
+            {kIOPMPSAdapterDetailsWattsKey, static_cast<uint32_t>(
+                (static_cast<uint64_t>(power.millivolts) * power.milliamps + 500000u) / 1000000u)},
+        };
+        const unsigned fieldCount = external ? sizeof(fields) / sizeof(fields[0]) : 1;
+        for (unsigned index = 0; index < fieldCount; ++index) {
+            const auto &field = fields[index];
+            auto *value = OSNumber::withNumber(field.value, 32);
+            if (value) adapter->setObject(field.key, value);
+            OSSafeReleaseNULL(value);
+        }
+        setPowerProperty(kIOPMPSAdapterDetailsKey, adapter);
+        adapter->release();
     }
 
     void refresh() {
@@ -115,20 +151,42 @@ class PlrBattery : public IOPMPowerSource {
             return;
         }
         const int current = static_cast<int16_t>(reading.current);
-        // Do not infer USB attachment, battery life or adapter capabilities
-        // from signed cell current. They need a real PMIC power reply.
+        const auto power = ace6t_pmic_power_state();
+        const bool external = power.valid ? power.online : current > 0;
+        const bool full = power.chargeStatus == FullFromPmic || (reading.flags & (1u << 9)) != 0 ||
+            (external && reading.charge == 100 && current <= 0);
+        // Power management consumes charge mode and the gauge's full state independently.
+        const bool charging = external && (power.chargeStatus ? power.chargeStatus == ChargingFromPmic : current > 0);
         setBatteryInstalled(true);
+        setExternalConnected(external);
+        setExternalChargeCapable(external);
+        // 22G100 powerd also reads the raw USB state. A current-sign estimate
+        // cannot distinguish a weak connected adapter from a disconnected one.
+        if (power.valid) {
+            setPowerProperty("AppleRawExternalConnected",
+                power.online ? kOSBooleanTrue : kOSBooleanFalse);
+        } else if (properties->getObject("AppleRawExternalConnected")) {
+            // updateStatus() copies changed properties but never deletes old keys.
+            properties->removeObject("AppleRawExternalConnected");
+            removeProperty("AppleRawExternalConnected");
+            settingsChangedSinceUpdate = true;
+        }
+        setIsCharging(charging);
         setCurrentCapacity(reading.charge);
         setMaxCapacity(100);
         setVoltage(reading.voltage);
         setAmperage(current);
         if (reading.cycles != UINT16_MAX) setCycleCount(reading.cycles);
+        setTimeRemaining(external && full ? 0 : charging ? reading.timeToFull : reading.timeToEmpty);
         setNumber("Temperature", (static_cast<int>(reading.temperature) - 2731) * 10);
         setNumber("AppleRawCurrentCapacity", reading.remaining);
         setNumber("AppleRawMaxCapacity", reading.full);
+        // Same measured full-charge capacity (mAh) as Nuwa's ShengBattery.
+        setNumber("NominalChargeCapacity", reading.full);
         setNumber("DesignCapacity", kDesignCapacityMah);
-        setPowerProperty("FullyCharged", (reading.flags & (1u << 9)) ? kOSBooleanTrue : kOSBooleanFalse);
+        setPowerProperty("FullyCharged", full ? kOSBooleanTrue : kOSBooleanFalse);
         setNumber("InstantAmperage", current);
+        publishAdapter(power, external);
 
         updateStatus();
         if (!published) {
@@ -136,11 +194,22 @@ class PlrBattery : public IOPMPowerSource {
             published = true;
         }
         ++samples;
-        if (errors || samples == 2 || reading.charge != previous || samples % 60 == 0)
-            IOLog("PLR battery n=%u soc=%u mV=%u mA=%d dK=%u remaining=%u full=%u flags=%x\n",
+        const unsigned powerState = unsigned(power.valid) | (unsigned(external) << 1) |
+            (unsigned(charging) << 2);
+        if (errors || samples == 2 || reading.charge != previous ||
+            powerState != previousPower || samples % 60 == 0) {
+            // Verify the public IORegistry properties, not just the gauge values.
+            auto *nominal = OSDynamicCast(OSNumber, getProperty("NominalChargeCapacity"));
+            const auto *raw = getProperty("AppleRawExternalConnected");
+            IOLog("PLR battery n=%u soc=%u mV=%u mA=%d dK=%u remaining=%u full=%u flags=%x ext=%u chg=%u pmic=%u/%u/%umV/%umA ncc=%u rawext=%d\n",
                 samples, reading.charge, reading.voltage, current, reading.temperature,
-                reading.remaining, reading.full, reading.flags);
+                reading.remaining, reading.full, reading.flags, unsigned(external), unsigned(charging),
+                unsigned(power.valid), power.chargeStatus, power.millivolts, power.milliamps,
+                nominal ? nominal->unsigned32BitValue() : 0u,
+                raw == kOSBooleanTrue ? 1 : raw == kOSBooleanFalse ? 0 : -1);
+        }
         previous = reading.charge;
+        previousPower = powerState;
         errors = 0;
     }
 
@@ -174,6 +243,7 @@ public:
         timer = IOTimerEventSource::timerEventSource(this, &PlrBattery::timerFired);
         if (!loop || !timer || loop->addEventSource(timer) != kIOReturnSuccess) return false;
         timerAdded = true;
+        ace6t_pmic_power_start();
         return timer->setTimeoutMS(1) == kIOReturnSuccess;
     }
 

@@ -20,12 +20,14 @@ extern "C" boolean_t pmap_valid_page(ppnum_t);
 extern "C" uint64_t pmap_get_arm64_prot(pmap_t,vm_offset_t);
 extern "C" const pmap_t kernel_pmap;
 #include <IOKit/IOLib.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <libkern/OSKextLib.h>
 #include <kern/thread.h>
 #include <mach/kmod.h>
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" {
+    extern unsigned long gPhysBase, gPhysSize;
     extern unsigned plr_init_calls,plr_init_enter,plr_init_return,plr_init_error;
     extern uint64_t cs_native4k_bytes;
     extern unsigned long cs_native4k_ready_blobs;
@@ -34,6 +36,8 @@ extern "C" {
     void sheng_software_aes_probe(void);
     void plr_cpu_display_publish(void);
     void plr_battery_probe(void);
+    void plr_backlight_probe(void);
+    void plr_camera_probe(void);
     void plr_smp_report(void);
 }
 extern "C" void plr_base_init() __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
@@ -162,6 +166,8 @@ class PlrVolumeProvider final : public IOService {
             // The battery's own work loop polls after registration. No gauge
             // or charger operation is part of the mount or display path.
             plr_battery_probe();
+            plr_backlight_probe();
+            plr_camera_probe();
         }
     }
     static void worker(void *arg,wait_result_t){
@@ -227,3 +233,24 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(PlrVolumeProvider,IOService)
+
+// Export the loader-staged NGPUADD2 payload from /chosen/memory-map/GpuAddon.
+extern "C" int native_ram_block_gpu_addon(const uint8_t **data,uint64_t *bytes) {
+    if(!data || !bytes)return 0;
+    *data=nullptr;*bytes=0;
+    IORegistryEntry *map=IORegistryEntry::fromPath("/chosen/memory-map",gIODTPlane);
+    if(!map)return 0;
+    OSData *range=OSDynamicCast(OSData,map->getProperty("GpuAddon"));
+    uint64_t physical=0,size=0;
+    if(range && range->getLength()==16){
+        memcpy(&physical,range->getBytesNoCopy(),8);
+        memcpy(&size,static_cast<const uint8_t *>(range->getBytesNoCopy())+8,8);
+    }
+    map->release();
+    if(!size || size>(UINT64_C(64)<<20) || (physical&4095) ||
+       physical<gPhysBase || size>gPhysSize || physical-gPhysBase>gPhysSize-size)return 0;
+    *data=reinterpret_cast<const uint8_t *>(ml_static_ptovirt(physical));
+    if(!*data)return 0;
+    *bytes=size;
+    return 1;
+}

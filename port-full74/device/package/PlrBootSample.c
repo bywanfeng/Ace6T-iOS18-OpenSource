@@ -40,10 +40,11 @@ void plr_time_sample(unsigned);
 
 static const char *const targets[] = {
     "SpringBoard", "backboardd", "lsd", "thermalmonitord", "CommCenter", "audiomxd",
-    "com.apple.datamigrator", "Setup", "containermanagerd", "iconservicesagent", "watchdogd"
+    "PerfPowerServices", "PerfPowerServicesExtended", "containermanagerd", "iconservicesagent", "watchdogd"
 };
 enum { count=sizeof(targets)/sizeof(targets[0]), depth=18, limit=32, sb=0, bb=1, ls=2, audio=5 };
-// Reuse the original 11 task slots. Only UI, LS and the failed services
+// Keep the original 11 task slots. On the setup-skipped PLR110 boot, use
+// the migration and Setup slots for the two battery history providers. Only UI, LS and the failed services
 // need the scheduler/IPC chain, and only on the single-CPU configuration.
 static bool trace_chain(unsigned i) { return i<=audio && ml_get_cpu_count()==1; }
 static unsigned running;

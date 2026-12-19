@@ -1,34 +1,81 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7439,6 +7439,98 @@
+@@ -7450,6 +7450,183 @@
  	return err ? err : close_err;
  }
  
-+/* Disposable RAM Data only, gated by plr-skip-setup=1. Writes only missing
-+ * PurpleBuddy/MC flags on the verified Data mount (dev[2]); never overwrites
-+ * existing preferences, never disables watchdogs (BKNoWatchdogs omitted), and
-+ * never creates activation tickets or credentials. */
++/* Disposable RAM Data only, gated by plr-skip-setup=1. Writes missing
++ * PurpleBuddy/MC, CoreAnimation CPU, and Simplified Chinese global prefs on
++ * the verified Data mount (dev[2]). Uses O_CREAT|O_EXCL except for the exact
++ * 89-byte stock data.cdr mobile .GlobalPreferences.plist stub, which is
++ * safely upgraded only if byte-for-byte identical. Never disables watchdogs
++ * (BKNoWatchdogs omitted) and never creates activation tickets or credentials. */
 +static int
 +plr_write_ram_pref(proc_t p, dev_t expected, const char *path,
-+    const char *xml, int length)
++    const char *xml, int length, uid_t uid, gid_t gid, bool replace_stock_global)
 +{
++	static const uint8_t stock_global_plist[89] = {
++		0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd2, 0x01, 0x02, 0x03,
++		0x04, 0x5b, 0x41, 0x70, 0x70, 0x6c, 0x65, 0x4c, 0x6f, 0x63, 0x61, 0x6c,
++		0x65, 0x5e, 0x41, 0x70, 0x70, 0x6c, 0x65, 0x4c, 0x61, 0x6e, 0x67, 0x75,
++		0x61, 0x67, 0x65, 0x73, 0x55, 0x65, 0x6e, 0x5f, 0x55, 0x53, 0xa1, 0x05,
++		0x52, 0x65, 0x6e, 0x08, 0x0d, 0x19, 0x28, 0x2e, 0x30, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x00, 0x33,
++	};
++	const int access = FREAD | FWRITE;
 +	vfs_context_t ctx = vfs_context_current();
 +	vnode_t vp = NULLVP;
 +	int err = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
 +	if (!err) {
 +		vnode_put(vp);
-+		return EEXIST;
++		vp = NULLVP;
++		if (!replace_stock_global) {
++			return EEXIST;
++		}
++		err = vnode_open(path, access, 0, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++		if (err) {
++			return err;
++		}
++		err = vnode_vtype(vp) == VREG ? plr_check_volume(vp, 2, expected) : EFTYPE;
++		bool match = false;
++		if (!err) {
++			struct vnode_attr va;
++			VATTR_INIT(&va);
++			VATTR_WANTED(&va, va_data_size);
++			err = vnode_getattr(vp, &va, ctx);
++			if (!err && VATTR_IS_SUPPORTED(&va, va_data_size) &&
++			    va.va_data_size == sizeof(stock_global_plist)) {
++				uint8_t existing[sizeof(stock_global_plist)];
++				int resid = 0;
++				err = vn_rdwr(UIO_READ, vp, (caddr_t)existing, (int)sizeof(existing), 0,
++				    UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, p);
++				if (!err && !resid &&
++				    memcmp(existing, stock_global_plist, sizeof(existing)) == 0) {
++					match = true;
++				}
++			}
++		}
++		if (err || !match) {
++			int close_err = vnode_close(vp, access, ctx);
++			return err ? err : (close_err ? close_err : EEXIST);
++		}
++		struct vnode_attr tva;
++		VATTR_INIT(&tva);
++		VATTR_SET(&tva, va_data_size, 0);
++		err = vnode_setattr(vp, &tva, ctx);
++	} else {
++		if (err != ENOENT) {
++			return err;
++		}
++		err = vnode_open(path, access | O_CREAT | O_EXCL, 0644,
++		    VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++		if (err) {
++			return err;
++		}
++		err = vnode_vtype(vp) == VREG ? plr_check_volume(vp, 2, expected) : EFTYPE;
 +	}
-+	if (err != ENOENT) {
-+		return err;
-+	}
-+	const int access = FREAD | FWRITE;
-+	err = vnode_open(path, access | O_CREAT | O_EXCL, 0644,
-+	    VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
-+	if (err) {
-+		return err;
-+	}
-+	err = vnode_vtype(vp) == VREG ? plr_check_volume(vp, 2, expected) : EFTYPE;
 +	int resid = 0;
 +	if (!err) {
 +		err = vn_rdwr(UIO_WRITE, vp, (caddr_t)xml, length, 0, UIO_SYSSPACE,
@@ -40,8 +87,8 @@
 +	if (!err) {
 +		struct vnode_attr va;
 +		VATTR_INIT(&va);
-+		VATTR_SET(&va, va_uid, 501);
-+		VATTR_SET(&va, va_gid, 501);
++		VATTR_SET(&va, va_uid, uid);
++		VATTR_SET(&va, va_gid, gid);
 +		VATTR_SET(&va, va_mode, 0644);
 +		err = vnode_setattr(vp, &va, ctx);
 +	}
@@ -50,7 +97,7 @@
 +}
 +
 +static int
-+plr_seed_skip_setup(proc_t p, dev_t expected)
++plr_seed_skip_setup(proc_t p, dev_t expected, unsigned int *wrote_out)
 +{
 +	static const char purplebuddy[] =
 +	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
@@ -73,25 +120,63 @@
 +	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
 +	    "<key>LockdownActivationIndicatesCloudConfigurationAvailable</key><false/>"
 +	    "</dict></plist>\n";
++	static const char ca_cpu[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
++	    "<key>CAEnableMedina</key><false/>"
++	    "<key>CAEnableDeepFramebuffer</key><false/>"
++	    "<key>CAEnableFramebufferCompression</key><false/>"
++	    "<key>CAEnableIOSurfaceCompression</key><false/>"
++	    "</dict></plist>\n";
++	static const char global_zh_ca[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
++	    "<key>AppleLanguages</key><array><string>zh-Hans-CN</string><string>en-US</string></array>"
++	    "<key>AppleLocale</key><string>zh_CN</string>"
++	    "<key>CAEnableMedina</key><false/>"
++	    "<key>CAEnableDeepFramebuffer</key><false/>"
++	    "<key>CAEnableFramebufferCompression</key><false/>"
++	    "<key>CAEnableIOSurfaceCompression</key><false/>"
++	    "</dict></plist>\n";
 +	const struct {
 +		const char *path;
 +		const char *xml;
 +		int length;
++		uid_t uid;
++		gid_t gid;
++		bool replace_stock_global;
 +	} prefs[] = {
 +		{"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
-+		 purplebuddy, (int)sizeof(purplebuddy) - 1},
++		 purplebuddy, (int)sizeof(purplebuddy) - 1, 501, 501, false},
 +		{"/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist",
-+		 purplebuddy_notbackedup, (int)sizeof(purplebuddy_notbackedup) - 1},
++		 purplebuddy_notbackedup, (int)sizeof(purplebuddy_notbackedup) - 1, 501, 501, false},
 +		{"/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist",
-+		 managedconfig, (int)sizeof(managedconfig) - 1},
++		 managedconfig, (int)sizeof(managedconfig) - 1, 501, 501, false},
++		{"/private/var/mobile/Library/Preferences/backboardd.plist",
++		 ca_cpu, (int)sizeof(ca_cpu) - 1, 501, 501, false},
++		{"/private/var/mobile/Library/Preferences/com.apple.coreanimation.plist",
++		 ca_cpu, (int)sizeof(ca_cpu) - 1, 501, 501, false},
++		{"/private/var/mobile/Library/Preferences/.GlobalPreferences.plist",
++		 global_zh_ca, (int)sizeof(global_zh_ca) - 1, 501, 501, true},
++		{"/private/var/root/Library/Preferences/backboardd.plist",
++		 ca_cpu, (int)sizeof(ca_cpu) - 1, 0, 0, false},
++		{"/private/var/root/Library/Preferences/com.apple.coreanimation.plist",
++		 ca_cpu, (int)sizeof(ca_cpu) - 1, 0, 0, false},
++		{"/private/var/root/Library/Preferences/.GlobalPreferences.plist",
++		 global_zh_ca, (int)sizeof(global_zh_ca) - 1, 0, 0, false},
 +	};
 +	int err = 0;
++	unsigned int wrote = 0;
 +	for (unsigned i = 0; i < sizeof(prefs) / sizeof(prefs[0]); ++i) {
-+		int rc = plr_write_ram_pref(p, expected, prefs[i].path, prefs[i].xml, prefs[i].length);
-+		if (rc && rc != EEXIST) {
++		int rc = plr_write_ram_pref(p, expected, prefs[i].path, prefs[i].xml,
++		    prefs[i].length, prefs[i].uid, prefs[i].gid, prefs[i].replace_stock_global);
++		if (rc == 0) {
++			++wrote;
++		} else if (rc != EEXIST) {
 +			err = rc;
 +			break;
 +		}
++	}
++	if (wrote_out) {
++		*wrote_out = wrote;
 +	}
 +	return err;
 +}
@@ -99,14 +184,15 @@
  static int
  plr_mount_group(proc_t p, user_addr_t scratch)
  {
-@@ -7507,6 +7588,11 @@
+@@ -7507,6 +7687,12 @@
  				int display_rc = plr_seed_same_build(p, dev[2], true);
  				printf("PLR Data display prefs rc=%d\n", display_rc);
  			}
 +			unsigned int skip_setup = 0;
 +			if (!seed_rc && PE_parse_boot_argn("plr-skip-setup", &skip_setup, sizeof(skip_setup)) && skip_setup == 1) {
-+				int skip_rc = plr_seed_skip_setup(p, dev[2]);
-+				printf("PLR Data skip-setup rc=%d\n", skip_rc);
++				unsigned int wrote = 0;
++				int skip_rc = plr_seed_skip_setup(p, dev[2], &wrote);
++				printf("PLR Data skip-setup rc=%d wrote=%u\n", skip_rc, wrote);
 +			}
  		}
  	}

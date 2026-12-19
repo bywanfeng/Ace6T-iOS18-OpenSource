@@ -1,0 +1,35 @@
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index f2776b6..25d066b 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -935,7 +935,9 @@ static unsigned int plr_init_state;
+ /* The normal exit path still owns panic policy and corpse generation.
+  * Retain just the first failed instance of each service across respawns. */
+ static const char *const plr_service_names[] = {
+-	"SpringBoard", "backboardd", "watchdogd", "thermalmonitord", "CommCenter", "audiomxd"
++	"SpringBoard", "backboardd", "watchdogd", "thermalmonitord", "CommCenter", "audiomxd",
++	"Measure", "Compass", "arkitd", "Camera", "cameracaptured", "VoiceMemos",
++	"MobilePhone", "Preferences", "wifid", "configd", "mediaserverd", "fuxi-logdump"
+ };
+ struct plr_exit_trace {
+ 	unsigned int state, pid, sig, slide, count;
+@@ -1067,6 +1069,19 @@ void plr_record_service_exit(const char *, unsigned int, unsigned int);
+ void
+ plr_record_service_exit(const char *name, unsigned int pid, unsigned int sig)
+ {
++	/* Keep a bounded set of recurring fault locations in the live log.
++	 * The per-service replay below still retains the first stack only. */
++	if (sig == SIGBUS && !strcmp(name, "backboardd")) {
++		static unsigned int reports;
++		unsigned int n = __atomic_add_fetch(&reports, 1u, __ATOMIC_RELAXED);
++		if (n <= 16 || (n & (n - 1)) == 0) {
++			arm_saved_state_t *ss = find_user_regs(current_thread());
++			if (ss && is_saved_state64(ss)) {
++				printf("PLR backboardd BUS n=%u pid=%u pc=%llx cacheSlide=%x\n", n, pid,
++				    (unsigned long long)get_saved_state_pc(ss), current_task()->task_shared_region_slide);
++			}
++		}
++	}
+ 	if (sig == SIGABRT && !strcmp(name, "SpringBoard")) {
+ 		/* The first run may fail differently from its replacements. Keep
+ 		 * at most four distinct slots. Only the first is replayed on panic. */

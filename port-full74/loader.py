@@ -50,14 +50,16 @@ int check(const UINT8 *b,UINTN n,const UINT8 *dt,UINTN nd,const UINT8 *tc,UINTN 
  UINT64 w=0;
  BOOLEAN packed=FALSE;
  if(!AdtNode(dt,nd,&at,0,3,&r,&t,&g,&p,&w,&packed,&e,&c,&i) || at!=nd) return 2;
- if(w!=0x100000000ULL || r!=MAX_UINTN || g!=MAX_UINTN || p!=MAX_UINTN || packed ||
-    e!=MAX_UINTN || i!=MAX_UINTN || t==MAX_UINTN || nd<16 || t>nd-16 || !IsZeroBuffer(dt+t,16)) return 3;
+ if(w!=0x100000000ULL || r!=MAX_UINTN || p!=MAX_UINTN || packed ||
+    e!=MAX_UINTN || i!=MAX_UINTN || t==MAX_UINTN || nd<16 || t>nd-16 || !IsZeroBuffer(dt+t,16) ||
+    g==MAX_UINTN || g>nd-16 || !IsZeroBuffer(dt+g,16)) return 3;
  if(!ValidTrustCaches(tc,nt))return 4;
  UINT64 origin=SIZE_2MB+(k.Base&(SIZE_2MB-1));
- PlaceImage(origin,&k,nd,0,nt,0,0,&layout);
+ UINT64 na=64ULL*1024ULL;
+ PlaceImage(origin,&k,nd,0,nt,na,0,&layout);
  if(layout.Used>w-SIZE_2MB || layout.Args<origin+k.End-k.Base ||
     layout.Tree<layout.Args+EFI_PAGE_SIZE || layout.TrustCache<layout.Tree+nd ||
-    layout.TrustCache+nt>origin+layout.Used)return 5;
+    layout.Addon<layout.TrustCache+nt || layout.Addon+na>origin+layout.Used)return 5;
  result[0]=w; result[1]=k.Count; result[2]=k.End-k.Base; result[3]=layout.Used;
  result[4]=k.Entry-k.Base; result[5]=layout.Tree-origin; result[6]=layout.TrustCache-origin;
  return 0;
@@ -96,8 +98,9 @@ with tempfile.TemporaryDirectory(dir=p/'out',prefix='loader-test-') as name:
            'unaligned_request':check(tree=prop_change(b'darwinboot-memory-size',struct.pack('<Q',(4<<30)+1))),
            'wrong_budget':check(tree=prop_change(b'darwinboot-memory-size',struct.pack('<Q',2<<30))),
            'occupied_slot':check(tree=prop_change(b'TrustCache',struct.pack('<QQ',1,1))),
+           'occupied_addon_slot':check(tree=prop_change(b'GpuAddon',struct.pack('<QQ',1,1))),
            'truncated_bundle':check(trust=tc[:-1]),'missing_bundle':check(trust=b'')}
-    assert list(tests.values())==[1,2,2,3,3,4,4],tests
+    assert list(tests.values())==[1,2,2,3,3,3,4,4],tests
     assert check()==0 and list(vector)==values
 result=dict(zip(['window_bytes','kernel_segments','kernel_span','layout_used','entry_offset','tree_offset','trust_offset'],values))
 result.update(kernel=sha(image),adt=sha(tree),driver=pin,source_sha256=sha(driver/'DarwinBoot.c'),trust_modules=info,

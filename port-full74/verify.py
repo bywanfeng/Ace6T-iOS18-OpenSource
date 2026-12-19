@@ -148,8 +148,14 @@ assert gpu['rev']==read(port/'inputs.json')['plr_smp']['board']
 assert all(sha(root/'device/gpu'/n)==v for n,v in gpu['firmware'].items())
 assert all(sha(tree/'build/plr-touch/plr-a829'/n)==v for n,v in gpu['source'].items())
 assert {'_plr_gpu_start','_ace6t_a829_runtime_submit','_ace6t_a829_gpu_survey','_ace6t_a829_gmu_ddr'}<=syms
+assert {'__Z22ace6t_pmic_power_startv','_ace6t_adsp_probe','__Z20ace6t_wifi_net_startPKhj','_ace6t_audio_publish','_native_legacy_retired_frames','_native_ram_block_gpu_addon'}<=syms
 assert {'Ace6tA829Firmware.o','ArmSmmu4K.o','Ace6tA829GpuSurvey.o','Ace6tA829GmuDdr.o','Sm8750Scm.o','PlrA829.o'}<=set(archives['PlrTouch']['members'])
 assert any('plr_gpu_scale' in name for name in syms)
+assert {'_plr_battery_probe','_plr_backlight_probe','_plr_camera_probe'} <= syms
+assert {'PlrBacklight.late.o','PlrFlash.o','PlrCameraService.late.o','PlrMotionHid.late.o',
+        'PlrMotion.o','QcomQrtr.o','Ace6tWifiNet.late.o'} <= set(archives['PlrTouch']['members'])
+for name,digest in hid['peripherals']['adapted'].items():
+    assert sha(tree/'build/plr-touch/plr-peripherals'/name)==digest,name
 accel_meta='__ZN15IOAcceleratorES10gMetaClassE' 
 accel_functions=set(accel['imports'])-{accel_meta}
 assert len(accel_functions)==2 and accel['slots']==168
@@ -245,6 +251,13 @@ bank=int.from_bytes(chosen['dram-size'],'little')
 assert struct.unpack('<Q',chosen['darwinboot-memory-size'])==(4<<30,)
 assert 'darwinboot-memory-excluded' not in chosen
 assert nodes['/device-tree/chosen/memory-map']['TrustCache']==bytes(16)
+assert nodes['/device-tree/chosen/memory-map']['GpuAddon']==bytes(16)
+assert nodes['/device-tree/chosen/memory-map']['AudioPdHeap']==bytes(16)
+assert nodes['/device-tree/product/camera']['flash']==struct.pack('<I',1)
+for camera in ('camera-front','camera-rear'):
+    assert nodes[bus+'/isp'][camera]==struct.pack('<I',1)
+assert nodes[bus+'/wlan']['device_type']==b'wlan\0'
+assert nodes[bus+'/bluetooth']['transport-speed']==struct.pack('<I',3200000)
 model=read(root/'work/island/memory.json')
 assert bank==5<<30 and model['span_count']==40 and not model['hardware']
 assert model['xnu_bytes']==4<<30 and model['remaining']>4<<20

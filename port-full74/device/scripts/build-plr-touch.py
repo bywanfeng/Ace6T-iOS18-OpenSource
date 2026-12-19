@@ -28,8 +28,13 @@ from plr_spi_board import build_spi_board
 build_spi_board(a,ace)
 a.compile(kit/'PlrDisplay.cpp',['-O2'])
 a.compile(kit/'PlrBattery.cpp',late=True)
+a.compile(kit/'PlrBacklight.cpp',late=True)
+a.compile(kit/'PlrFlash.cpp')
+a.compile(kit/'PlrCameraService.cpp',late=True)
 from plr_a829 import build_gpu
 gpu=build_gpu(a)
+from plr_peripherals import build_peripherals
+peripherals=build_peripherals(a,ace)
 a.compile(kit/'PlrCallers.cpp')
 a.compile(kit/'PlrScanout.cpp')
 a.compile(kit/'PlrDisplayOwner.cpp')
@@ -97,4 +102,4 @@ for stem,body in [('PlrHidCalls',text),('PlrHidAddresses',addresses)]:
     target=src.with_suffix('.o')
     sp.run(['xcrun','clang','-target',TRIPLE,'-mkernel','-isysroot','/','-c',src,'-o',target],check=True)
     a.objects.append(target)
-a.archive(gpu=gpu,accel=accel,legacy_bindings={n:hex(v) for n,v in sorted(legacy_bindings.items())},display_slots=368,surface_bindings={n:hex(v) for n,v in sorted(surface_bindings.items())},virtual_methods=len(compiled),cache=ref['kernelcache_sha256'],bindings={n:hex(v) for n,v in bindings.items()})
+a.archive(gpu=gpu,peripherals=peripherals,accel=accel,legacy_bindings={n:hex(v) for n,v in sorted(legacy_bindings.items())},display_slots=368,surface_bindings={n:hex(v) for n,v in sorted(surface_bindings.items())},virtual_methods=len(compiled),cache=ref['kernelcache_sha256'],bindings={n:hex(v) for n,v in bindings.items()})

@@ -1,0 +1,262 @@
+--- a/bsd/miscfs/bindfs/bindfs.h
++++ b/bsd/miscfs/bindfs/bindfs.h
+@@ -81,7 +81,12 @@
+ //#define BINDFS_DEBUG 0
+ 
+ #define BINDM_CACHE 0x0001
+ #define BINDM_CASEINSENSITIVE 0x0000000000000002
++/* Staged system app overlay: keep the lower OS volume's persistent file IDs
++ * so LaunchServices/ExtensionKit can resolve bundle plug-ins through the view. */
++#define BINDM_PATH_FROM_ID 0x40000000ULL
++
++#define BIND_ROOT_INO 2
+ 
+ typedef int (*vop_t)(void *);
+ 
+--- a/bsd/miscfs/bindfs/bind_vnops.c
++++ b/bsd/miscfs/bindfs/bind_vnops.c
+@@ -81,8 +81,6 @@
+ 
+ #include "bindfs.h"
+ 
+-#define BIND_ROOT_INO 2
+-
+ vop_t * bindfs_vnodeop_p = NULL;
+ 
+ static int
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -75,9 +75,16 @@
+ #include <sys/param.h>
+ 
+ #include <IOKit/IOBSD.h>
++#include <os/atomic_private.h>
+ 
+ #include "bindfs.h"
+ 
++/* Scoped strictly around PID 1's pre-exec kernel mount of OS staged apps. */
++volatile int plr_bindfs_boot_mount = 0;
++volatile int plr_bindfs_file_ids = 0;
++volatile uint32_t plr_bindfs_vget_calls = 0;
++volatile uint32_t plr_bindfs_vget_resolved = 0;
++
+ #define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"
+ 
+ #define SIZEOF_MEMBER(type, member) (sizeof(((type *)0)->member))
+@@ -140,7 +149,7 @@
+ 	}
+ 
+ 	/* check entitlement */
+-	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {
++	if (!plr_bindfs_boot_mount && !IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {
+ 		return EPERM;
+ 	}
+ 
+@@ -230,6 +239,10 @@
+ 	sp->f_flags = flags;
+ 
+ 	xmp->bindm_flags = BINDM_CASEINSENSITIVE; /* default to case insensitive */
++	if (plr_bindfs_boot_mount && plr_bindfs_file_ids) {
++		xmp->bindm_flags |= BINDM_PATH_FROM_ID;
++		mp->mnt_kern_flag |= MNTK_PATH_FROM_ID;
++	}
+ 
+ 	error = bindfs_vfs_getlowerattr(vnode_mount(lowerrootvp), &vfa, ctx);
+ 	if (error == 0) {
+@@ -410,13 +423,14 @@
+ 	if (bindfs_vfs_getlowerattr(vnode_mount(bind_mp->bindm_lowerrootvp), &vfa, ctx) == 0) {
+ 		if (VFSATTR_IS_SUPPORTED(&vfa, f_capabilities)) {
+ 			memcpy(&capabilities, &vfa.f_capabilities, sizeof(capabilities));
+-			/* don't support vget */
+-			capabilities.capabilities[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
++			/* Preserve lower persistent IDs only on the staged-apps view. */
++			if (!(bind_mp->bindm_flags & BINDM_PATH_FROM_ID)) {
++				capabilities.capabilities[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
++				capabilities.valid[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
++			}
+ 
+ 			capabilities.capabilities[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
+ 
+-			capabilities.valid[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
+-
+ 			capabilities.valid[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
+ 
+ 			/* dont' support interfaces that only make sense on a writable file system
+@@ -536,6 +551,83 @@
+ 	return 0;
+ }
+ 
++/* Resolve a lower-volume persistent object ID back into the corresponding
++ * vnode in this bindfs mount. LaunchServices uses this path while indexing
++ * plug-ins/extensions inside OS:/private/var/staged_system_apps. */
++static int
++bindfs_vget(struct mount * mp, ino64_t ino, struct vnode ** vpp, vfs_context_t ctx)
++{
++	struct bind_mount * bindm = MOUNTTOBINDMOUNT(mp);
++	vnode_t lowerroot;
++	vnode_t lowervp = NULLVP;
++	char * lowerpath = NULL;
++	char * rootpath = NULL;
++	const char * relative = NULL;
++	size_t rootlen;
++	int len, error;
++
++	*vpp = NULLVP;
++	if (bindm == NULL || !(bindm->bindm_flags & BINDM_PATH_FROM_ID)) {
++		return ENOTSUP;
++	}
++	os_atomic_inc(&plr_bindfs_vget_calls, relaxed);
++	lowerroot = bindm->bindm_lowerrootvp;
++	if (ino == BIND_ROOT_INO) {
++		error = bindfs_root(mp, vpp, ctx);
++		goto done;
++	}
++	error = vnode_getwithref(lowerroot);
++	if (error) {
++		goto done;
++	}
++	error = VFS_VGET(vnode_mount(lowerroot), ino, &lowervp, ctx);
++	if (error) {
++		vnode_put(lowerroot);
++		goto done;
++	}
++	if (lowervp == lowerroot) {
++		vnode_put(lowervp);
++		vnode_put(lowerroot);
++		error = bindfs_root(mp, vpp, ctx);
++		goto done;
++	}
++	lowerpath = zalloc(ZV_NAMEI);
++	rootpath = zalloc(ZV_NAMEI);
++	len = MAXPATHLEN;
++	error = vn_getpath_fsenter(lowervp, lowerpath, &len);
++	vnode_put(lowervp);
++	if (error == 0) {
++		len = MAXPATHLEN;
++		error = vn_getpath_fsenter(lowerroot, rootpath, &len);
++	}
++	vnode_put(lowerroot);
++	if (error == 0) {
++		rootlen = strlen(rootpath);
++		if (rootlen == 1 && rootpath[0] == '/') {
++			relative = lowerpath + 1;
++		} else if (strncmp(lowerpath, rootpath, rootlen) == 0 && lowerpath[rootlen] == '/') {
++			relative = lowerpath + rootlen + 1;
++		}
++		if (relative && *relative) {
++			error = vnode_getwithref(bindm->bindm_rootvp);
++			if (error == 0) {
++				error = vnode_lookupat(relative, VNODE_LOOKUP_NOFOLLOW | VNODE_LOOKUP_NOCROSSMOUNT,
++				    vpp, vfs_context_kernel(), bindm->bindm_rootvp);
++				vnode_put(bindm->bindm_rootvp);
++			}
++		} else {
++			error = ENOENT;
++		}
++	}
++	zfree(ZV_NAMEI, lowerpath);
++	zfree(ZV_NAMEI, rootpath);
++done:
++	if (error == 0) {
++		os_atomic_inc(&plr_bindfs_vget_resolved, relaxed);
++	}
++	return error;
++}
++
+ extern const struct vnodeopv_desc bindfs_vnodeop_opv_desc;
+ 
+ const struct vnodeopv_desc * bindfs_vnodeopv_descs[] = {
+@@ -549,6 +641,7 @@
+ 	.vfs_root               = bindfs_root,
+ 	.vfs_getattr            = bindfs_vfs_getattr,
+ 	.vfs_sync               = bindfs_sync,
++	.vfs_vget               = bindfs_vget,
+ 	.vfs_init               = bindfs_init,
+ 	.vfs_sysctl             = NULL,
+ 	.vfs_setattr            = NULL,
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7629,6 +7629,70 @@
+ 	return err;
+ }
+ 
++/* OS.raw.dmg ships the 40 removable system apps (including Camera.app and
++ * Magnifier.app with their com.apple.securecapture extensions) under
++ * /private/var/staged_system_apps. packages/d74ap/data/seed.json excludes
++ * those 15,513 entries from data.dbr, so mounting Data over /private/var
++ * hides them and leaves only executable-less AppPlaceholders bundles.
++ * Bind the verified read-only OS directory into /Applications as a union
++ * BEFORE mounting Data over /private/var. Gated by plr-staged-apps=1. */
++static int
++plr_mount_staged_apps(proc_t p, user_addr_t scratch, dev_t os_dev)
++{
++	extern volatile int plr_bindfs_boot_mount;
++	extern volatile int plr_bindfs_file_ids;
++	static const char src[] = "/private/var/staged_system_apps";
++	static const char dst[] = "/Applications";
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	int err = vnode_lookup(src, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	if (err) {
++		return err;
++	}
++	err = vnode_vtype(vp) == VDIR ? plr_check_volume(vp, 0, os_dev) : ENOTDIR;
++	vnode_put(vp);
++	if (err) {
++		return err;
++	}
++	struct mount_args req = {
++		.type = scratch + 0x100,
++		.path = scratch + 0x120,
++		.flags = MNT_RDONLY | MNT_UNION,
++		.data = scratch + 0x200,
++	};
++	int32_t result = 0;
++	if ((err = copyout("bindfs", req.type, 7)) ||
++	    (err = copyout(dst, req.path, sizeof(dst))) ||
++	    (err = copyout(src, req.data, sizeof(src)))) {
++		return err;
++	}
++	plr_bindfs_file_ids = 1;
++	plr_bindfs_boot_mount = 1;
++	err = mount(p, &req, &result);
++	plr_bindfs_boot_mount = 0;
++	plr_bindfs_file_ids = 0;
++	if (err) {
++		return err;
++	}
++	/* Verify both OS:/Applications and staged com.apple.securecapture bundles resolve. */
++	static const char *const probes[] = {
++		"/Applications/Camera.app/Extensions/LockScreenCamera.appex/LockScreenCamera",
++		"/Applications/Magnifier.app/Extensions/MagnifierExtension.appex/MagnifierExtension",
++		"/Applications/BarcodeScanner.app/Extensions/BarcodeScannerCaptureExtension.appex/BarcodeScannerCaptureExtension",
++	};
++	for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
++		vp = NULLVP;
++		int perr = vnode_lookup(probes[i], VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++		if (!perr) {
++			vnode_put(vp);
++		} else {
++			err = perr;
++			break;
++		}
++	}
++	return err;
++}
++
+ static int
+ plr_mount_group(proc_t p, user_addr_t scratch)
+ {
+@@ -7654,6 +7718,12 @@
+ 	if (!err) {
+ 		err = plr_mount_one(p, scratch, 1, dev[1], lower);
+ 		printf("PLR SystemOS mount and identity=%d\n", err);
++	}
++	unsigned int staged_apps = 0;
++	if (!err && PE_parse_boot_argn("plr-staged-apps", &staged_apps, sizeof(staged_apps)) &&
++	    staged_apps == 1) {
++		int staged_rc = plr_mount_staged_apps(p, scratch, dev[0]);
++		printf("PLR staged-apps bind=/Applications rc=%d\n", staged_rc);
+ 	}
+ 	if (!err) {
+ 		err = plr_mount_one(p, scratch, 2, dev[2], lower);

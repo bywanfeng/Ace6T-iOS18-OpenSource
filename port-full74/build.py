@@ -1,5 +1,5 @@
 """Run the pinned UniXNU kernel pipeline with local modules and CLT."""
-import io,tarfile,hashlib,json,os,secrets,subprocess as sp,sys,tomllib
+import io,tarfile,hashlib,json,os,secrets,subprocess as sp,sys,tomllib,shutil,tempfile
 from pathlib import Path
 if sys.argv[1:] not in ([],['--prelink-only'],['--adt-only']):
     raise SystemExit('Usage: build.py [--prelink-only | --adt-only]')
@@ -132,6 +132,15 @@ if '--prelink-only' not in sys.argv:
     sp.run([root/'work/dtc-1.8.1/dtc','-I','dts','-O','dtb','-i',port/'soc/dts','-o',port/'plr110.dtb',board/'dts/ace6t.dts'],check=True)
     # A fresh, local platform UUID namespace for CurrentHost preferences. The
     # public ADT value is unrelated to the RAM-only guest's random key material.
-    sp.run([sys.executable,up/'scripts/make-adt.py','--dtb',port/'plr110.dtb','--os-profile',up/'profiles/os'/osid/'profile.toml','--board',board/'board.toml','--unique-chip-id',secrets.token_hex(8),'--trust-cache','--output',port/'plr110.adt'],env=env,check=True)
+    # Extend the checked exporter in a disposable copy. Never create a
+    # second memory-map node or expose SM8550 MMIO to the D74 drivers.
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        stage=Path(tmp)
+        shutil.copytree(up/'scripts/unixnu',stage/'unixnu',ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copyfile(up/'scripts/make-adt.py',stage/'make-adt.py')
+        sp.run(['patch','-p1','--batch','--fuzz=0','-i',str(board/'patches/plr-adt.patch')],cwd=stage,check=True)
+        from adt_board import adt_board
+        profile_path=adt_board(board/'board.toml',root/'work/full74/private/adt-root.toml',stage)
+        sp.run([sys.executable,stage/'make-adt.py','--dtb',port/'plr110.dtb','--os-profile',up/'profiles/os'/osid/'profile.toml','--board',profile_path,'--unique-chip-id',secrets.token_hex(8),'--trust-cache','--gpu-addon','--output',port/'plr110.adt'],env=env,check=True)
 if '--adt-only' not in sys.argv:
     run('build','prelink' if '--prelink-only' in sys.argv else 'kernel','--kernelcache',str(root/'packages/d74ap/ipsw/22G100/kernelcache.decompressed'))

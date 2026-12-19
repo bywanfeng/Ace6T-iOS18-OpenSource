@@ -1,0 +1,21 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index d0149a6..fe0ae63 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -495,6 +495,16 @@ IOPlatformExpert::getUTCTimeOfDay(clock_sec_t * secs, clock_nsec_t * nsecs)
+ {
+ 	*secs = getGMTTimeOfDay();
+ 	*nsecs = 0;
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	/* A RAM-boot without an RTC driver returns the kernel build date
++	 * minus one day. Start at least at the time the host assembled the
++	 * payload. Never move a real, newer RTC back or write to the PMIC. */
++	uint32_t floor = 0;
++	if (PE_parse_boot_argn("plr-utc", &floor, sizeof(floor)) &&
++	    floor >= 1704067200U && floor <= 2147483647U && floor > *secs) {
++		*secs = floor;
++	}
++#endif
+ }
+ 
+ void
