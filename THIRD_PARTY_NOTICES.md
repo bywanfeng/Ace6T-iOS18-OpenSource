@@ -34,6 +34,15 @@ documented in [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md):
 - [AdrenoMetal bfb49d4](https://github.com/UniXNU/AdrenoMetal/tree/bfb49d4e7230e03898a51dea0d51c2ba79e69645) supplies plugin context for the D74 patch. See its [MIT license](port-full74/device/patches/adrenometal/AdrenoMetal.LICENSE). The board's NativeAdrenoABI.h also carries MIT attribution.
 - The local calibration exporter uses [AudioReach graphservices fd23d3f6](https://github.com/AudioReach/audioreach-graphservices/tree/fd23d3f6eb060943ba637c819735cfc4f8d47934). Its checkout and device calibration stay outside this repository.
 
+## R59 Pong protocol adaptations
+
+The R59 QRTR adapters reference Chengdong-Yu/pong-baseband at
+`817a2854bec6dad7a70ad6456dac1ad3274ca345`. The fixed upstream QRTR source is
+staged locally by `port-full74/device/scripts/plr_mpss_pong.py`; it is not vendored
+here. See the retained [BSD-2-Clause-Patent notice](docs/R59-Pong-LICENSE.txt)
+and [integration boundaries](docs/R59-QRTR.md). The original ABM service was used
+only for isolated link checks and is not installed in the candidate.
+
 ## Material NOT Redistributed
 
 This repository intentionally excludes and does **not** redistribute:

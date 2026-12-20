@@ -1,5 +1,11 @@
 # 依赖清单与环境补齐（DEPENDENCIES）
 
+从单份 D74AP 22G100 IPSW 生成双卷、Data、压缩分段及电源 ABI 的独立流程，见
+[本地生成工具指南](D74AP-TOOLKIT.md)。其中 `deps.py` 补齐八个固定源仓库、
+vendor 头文件与三份 ABI 表；`auxiliary.py` 从固定源归档恢复 Zstd 解码器和 USB
+日志源码归档。下表中的历史本地路径仍是构建器读取的位置，不能据此判断都已缺失。
+固定参考内核、Mu/EDK2 和原厂板级输入仍须另行准备。
+
 本仓库不 vendor 上游大仓库、Apple IPSW 或高通固件。使用 [`tools/`](../tools/) 下的三个脚本管理与校验依赖：
 
 ```bash

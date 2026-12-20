@@ -1,0 +1,429 @@
+{
+  "revision": "R59",
+  "hardware_acceptance": "unverified",
+  "hardware_passes": 0,
+  "image": {
+    "boot": "9cd56ad020ba9e18",
+    "sha256": "b50970f7bc14c9c42a2fb094fe6e79ce3a86a12d238b05c6acea36417a7e7cfa",
+    "image_bytes": 184717312,
+    "kernel_sha256": "cd6ccc44b71c0138300b401d4f347f7b2feb000121ef0f5a84c34ce8412f6d2e",
+    "addon_sha256": "84156830600d090af4eff967f11f74bb7c3de1181fb1fb57fa1e3e5067758377",
+    "fat_files": 5,
+    "addon": {
+      "files": 115,
+      "bytes": 40089752,
+      "raw": 80587067,
+      "cdhashes": 8,
+      "processes": 41,
+      "jobs": 632
+    },
+    "room": 2917368,
+    "args_len": 807,
+    "negative_test": "corruption rejected",
+    "hardware": "untested",
+    "dormant_client": true,
+    "mpss": "metadata_only",
+    "active_modem_client": false,
+    "cellular_log_filter": true,
+    "backboardd_fault_probe": true,
+    "surface_bounds_probe": true,
+    "original_voice_plugin": false,
+    "capture": "absent",
+    "submitted": false,
+    "native": "b67d3f796afc221203362a4faec9ff46963bbf3544f01779ddd201f6d80dc394",
+    "board_archive": "50fe95a7ca271c51521d58d61904d5b7e2b68a9bfd12b495503d58a43480eb90",
+    "objects": {
+      "PlrMpssClient.o": "a73294c8fee98d989026e87cb8b93528ca3fd92bd62999fb73e4014c902928ed",
+      "PongModemQrtr.o": "3a83d9e785a7e93fc1998ca988dc8d151ebe63ec247da6caa57d16b68105e9a6",
+      "PlrModemRuntime.o": "842e3e16969b0548ecec5a0d3acff5a93e1298ab74f0cfb4ae397138f1973346",
+      "Ace6tPmicPower.o": "b326292bbb09f807918fcc45964f2ab252397604a8c5e1df4d8086fa17b2752d"
+    },
+    "required_symbols": 22,
+    "installed_abm": false,
+    "auto_start": false,
+    "installed_mpss_firmware": false,
+    "authentication": "unverified"
+  },
+  "static": {
+    "adt_baseband": false,
+    "commcenter_static_prediction_only": "noncellular",
+    "same_label_and_program": true,
+    "same_watchdog_service": true,
+    "cellular_only_services": [
+      "com.apple.CellularPlanDaemon.xpc",
+      "com.apple.commcenter.carrierspace.xpc"
+    ],
+    "wifid_static_selector_matches": true
+  },
+  "archives": [
+    {
+      "boot": "f32ca18d2e079845",
+      "image": "790728ad9f456f6e976f453c34b0b6f792c8576f802a66740ef62ff2a44cf1fe",
+      "capture": "correlated"
+    },
+    {
+      "boot": "6e1ef5e93d214c36",
+      "image": "76f2781d11900f717b15760a54ca40f824cf91cec6ac16158d3c2895c325c49e",
+      "capture": "absent"
+    },
+    {
+      "boot": "da5205508c18e746",
+      "image": "bf59ead2f0e6e286feec50cdda12f9ac60d7aa2b3028a5d6505e2474460af312",
+      "capture": "absent"
+    },
+    {
+      "boot": "a05710eb8a8e075d",
+      "image": "ae4339fd22f1a01180351881f9143fb770a3d31096afc720dd25b3ba15a3addf",
+      "capture": "absent"
+    },
+    {
+      "boot": "9cd56ad020ba9e18",
+      "image": "b50970f7bc14c9c42a2fb094fe6e79ce3a86a12d238b05c6acea36417a7e7cfa",
+      "capture": "absent"
+    }
+  ],
+  "before_install": {
+    "native": "0ba83e7e9bdf899a9922583bfd9f3874604421f4b0bc1892605196d0bac065e3",
+    "collection": "13aa3561bceb2ee3db2399d01e427435093e32053f8ecc57f4ec9bf3f938ab8a",
+    "archive": "1f47f9dff27382368ad0610783902bfd6773348720f762c995337f72e318ceb4",
+    "source": {
+      "pong": "817a2854bec6dad7a70ad6456dac1ad3274ca345",
+      "qcom": "22109ca67af785d751fa671517085ed6903aa885"
+    },
+    "units": {
+      "abm": {
+        "source": "8e07671a22e971521fb888b9a112da51b82e3b82484b34e54f6777b893d647a2",
+        "warnings": 8,
+        "obj": "64668ae4a59876c0eb758574fdd29665a3bdc3fd842e2dbd5902e1cf9322fe22",
+        "size": 618072
+      },
+      "qrtr": {
+        "source": "e1f97ea88aca071173342b9453e0bf40bb5456670d676a88f96345449368ebd5",
+        "warnings": 9,
+        "obj": "1d88390b317041809b8ccecc2eaef5d3045085a307d92698076c26ebedee0af0",
+        "size": 37336
+      },
+      "runtime": {
+        "source": "d1583e8c77007ae5478a7d97a3be41a03a81a43f39cdfa1814123291ad9553ab",
+        "warnings": 0,
+        "obj": "6c508d95d89863de325cc0c82ffe9b2d20b58cececdf9e4811f5d92dbec25c75",
+        "size": 13912
+      }
+    },
+    "installed": [],
+    "baseline": {
+      "linked": true,
+      "bytes": 26948352,
+      "unique_symbol_names": 82284,
+      "undefined": [],
+      "text_exec_different_words": 6,
+      "identical_file": false
+    },
+    "service": {
+      "linked": false,
+      "unresolved": [
+        "_pong_modem_data_port_status",
+        "_pong_modem_is_powered",
+        "_pong_modem_is_ready",
+        "_pong_modem_request_data_port",
+        "pong_modem_qrtr_delete_client(PongModemQrtr*, unsigned int)",
+        "pong_modem_qrtr_send(PongModemQrtr*, unsigned int, unsigned int, unsigned int, void const*, unsigned int)"
+      ]
+    },
+    "service_qrtr": {
+      "linked": false,
+      "unresolved": [
+        "_pong_modem_data_port_status",
+        "_pong_modem_is_powered",
+        "_pong_modem_is_ready",
+        "_pong_modem_request_data_port"
+      ]
+    },
+    "service_qrtr_runtime": {
+      "linked": true,
+      "unresolved": []
+    },
+    "installed_abm": false,
+    "hardware_checked": false
+  },
+  "current": {
+    "native": "b67d3f796afc221203362a4faec9ff46963bbf3544f01779ddd201f6d80dc394",
+    "collection": "cd6ccc44b71c0138300b401d4f347f7b2feb000121ef0f5a84c34ce8412f6d2e",
+    "archive": "50fe95a7ca271c51521d58d61904d5b7e2b68a9bfd12b495503d58a43480eb90",
+    "source": {
+      "pong": "817a2854bec6dad7a70ad6456dac1ad3274ca345",
+      "qcom": "22109ca67af785d751fa671517085ed6903aa885"
+    },
+    "units": {
+      "abm": {
+        "source": "8e07671a22e971521fb888b9a112da51b82e3b82484b34e54f6777b893d647a2",
+        "warnings": 8,
+        "obj": "b1fb343f5e374b8aef086de3177a45a65a0a7f6f8fe05c4a953c31c35195dbf5",
+        "size": 618072
+      },
+      "qrtr": {
+        "source": "e1f97ea88aca071173342b9453e0bf40bb5456670d676a88f96345449368ebd5",
+        "warnings": 9,
+        "obj": "39cc6e7ed42ce83262335bced1b3c7914b7154b9cdec5ebc9c77867ee590a947",
+        "size": 37336
+      },
+      "runtime": {
+        "source": "d1583e8c77007ae5478a7d97a3be41a03a81a43f39cdfa1814123291ad9553ab",
+        "warnings": 0,
+        "obj": "5dc0ec947070af1e6c4945d2846b20e4a4c12e7c5bfd404f842e35cfc2a73786",
+        "size": 14344
+      },
+      "wire": {
+        "source": "7b11570471f174e1d2395a570414e1f16681b0fe8293c4a4800c707b19056ccb",
+        "warnings": 5,
+        "obj": "7538f70814b9b52c2eed3ad7d88bdda236a44c0f7a2ae24f364a7d5af9b14e95",
+        "size": 30752
+      },
+      "owner": {
+        "source": "7d6c3d0eabe1432e2777f22bcaee62dda56653fe2552019df638d986efa1163c",
+        "warnings": 0,
+        "obj": "c9e368decb1ce8973bc8644720fd5ed9a95e96f2c384ec0589c651d11ffd1173",
+        "size": 266792
+      }
+    },
+    "installed": [
+      "_pong_modem_data_port_status",
+      "_pong_modem_is_powered",
+      "_pong_modem_is_ready",
+      "_pong_modem_request_data_port"
+    ],
+    "baseline": {
+      "linked": true,
+      "bytes": 27033504,
+      "unique_symbol_names": 82402,
+      "undefined": [],
+      "text_exec_different_words": 6,
+      "identical_file": false
+    },
+    "installed_qrtr": true,
+    "service": {
+      "linked": true,
+      "unresolved": []
+    },
+    "service_qrtr": {
+      "linked": true,
+      "unresolved": []
+    },
+    "service_qrtr_runtime": {
+      "linked": true,
+      "unresolved": []
+    },
+    "adapted": {
+      "PongModemQrtr.cpp": "7b11570471f174e1d2395a570414e1f16681b0fe8293c4a4800c707b19056ccb",
+      "PongModemQrtr.h": "2f8c701252adabe551392f4e958756d6528b6d2c0e1a04331cc19df4f7be0ba1"
+    },
+    "installed_owner": true,
+    "integrated": {
+      "linked": true,
+      "unresolved": [],
+      "bytes": 27203024,
+      "required": [
+        "_plr59_attach",
+        "_plr59_bind",
+        "_plr59_catalog",
+        "_plr59_dpm",
+        "_plr59_mpss_auth",
+        "_plr59_oem",
+        "_plr59_owner_bytes",
+        "_plr59_poll",
+        "_plr59_qmux_bind",
+        "_plr59_qmux_submit",
+        "_plr59_qmux_take",
+        "_plr59_request",
+        "_plr59_stop"
+      ],
+      "owner_imports": [
+        "__Z20pong_modem_qrtr_initP13PongModemQrtrjPvjPK16PongModemQrtrOpsS1_",
+        "__Z20pong_modem_qrtr_pollP13PongModemQrtr",
+        "__Z20pong_modem_qrtr_sendP13PongModemQrtrjjjPKvj",
+        "__Z23pong_modem_qrtr_receiveP13PongModemQrtrPKvj",
+        "__Z24pong_modem_qrtr_registerP13PongModemQrtrjjj",
+        "__Z26pong_modem_qrtr_disconnectP13PongModemQrtr",
+        "__Z29pong_modem_qrtr_delete_clientP13PongModemQrtrj",
+        "__ZN7plrmpss7runtimeEv",
+        "___stack_chk_fail",
+        "___stack_chk_guard",
+        "_bzero",
+        "_memcpy"
+      ]
+    },
+    "package_headers": {
+      "PlrMcfgReadOnly.hpp": "8d7c0566983a1f2c278442450b82bb225c1914b1fe62fb7aecc6cc12fde4ab71",
+      "PlrModemRuntime.hpp": "dbdfa726f0005e42ad8e0f137737038562ab6ac28839b49a9713aadfbf022c1c",
+      "PlrMpssLink.hpp": "58f81f600ef7b45966a1b960e837b24cf5d99d4a996afc5eb057f48243c6e266",
+      "PlrMpssOwner.hpp": "9b1d2361a74d3946b692c0b2484673226c32f2d4ee3c63d91af8eab55b73ec8e",
+      "PlrMpssPong.hpp": "a02e8b3b4457e9f0a746bafb809b3d1cd749dcd5bd122e0bd076d2e01c640618",
+      "PlrMpssProtocol.hpp": "df86e66505083c37da14d6cb6c2f30e76a53ec3b0393ff10d46183bf4398ba72",
+      "PlrMpssQmux.hpp": "38f43caec58f284a6c3a678605586ba35f6a23eeb563de6ff71a5a9c0c7f1eaa",
+      "PlrMpssSnapshot.hpp": "f0d9cd2d89a56ddb98641e7697c57b67ca91c1cb041d4c9155bb2777d275688d",
+      "PlrMpssTftp.hpp": "e05f3114df657b5acaad6108c20d0666aa921e2488e2f65e144300e5863455ac",
+      "PlrRmtfsQmi.hpp": "0adc2935a6edc1feb37aa85b574dc741433a6a198e786b6432f39f66af622d78",
+      "PlrRmtfsQrtr.hpp": "1e8d0cad580e9ca555fe13e917ba27e9afdc08521278fab04565c3a7784b30c7",
+      "PlrRmtfsRam.hpp": "6f4b4896cbbd03197d62fd5518516700251549cf384a681c8e2811331e7aa603"
+    },
+    "installed_abm": false,
+    "hardware_checked": false
+  },
+  "delivery": {
+    "firmware_sha256": "c0ad076a45bd7ed676786ce3c7ee4b4ee948b33403e0bb07d1bc61c283629097",
+    "firmware_bytes": 66043904,
+    "files_sha256": "c5636725110081f3ebf4c1c24e5f24c22206b2a72583cc672335709fcd6df3b1",
+    "files_bytes": 22362239,
+    "mcfg_bytes": 309991,
+    "oem_bytes": 22052248,
+    "files_blocks": 22,
+    "aggregate_bytes": 88406143,
+    "rejected_cases": 7,
+    "owner_ram_replay": true,
+    "nv_included": false,
+    "device_access": false,
+    "boot_payload_changed": false,
+    "physical_reservation": "unverified",
+    "pas": "unverified"
+  },
+  "transfer": {
+    "assertions": 4740841,
+    "round_trips": 27,
+    "verified_bytes": 67924371,
+    "state_bytes": 5040,
+    "oem_data_frames": 245093,
+    "oem_busy": 236,
+    "qrtr": {
+      "grants": 5601,
+      "resumes": 1119,
+      "blocked": 8,
+      "files": 6,
+      "verified_bytes": 22362239
+    },
+    "c11": true,
+    "pong_glink": true,
+    "hardware_status": "unverified",
+    "radio_access": false,
+    "oem": {
+      "bytes": 22052248,
+      "sha256": "af36342ddec314e091f5040e1d432dc2cff5d313ec5b4e6985db641c2d773a0c",
+      "pd": "/sw/core/debugtools/pd_mon/oem_process",
+      "remote_path": "/rfs/readonly/firmware/image/modem_oem/qdsp6_oemsw.mbn",
+      "server_check_outside_mpss": 5,
+      "mcfg_tmp_ascii_hits": 0,
+      "actual_rrq_observed": false
+    }
+  },
+  "board": {
+    "dt": {
+      "qcom,ipa-hw-ver": [
+        24
+      ],
+      "qcom,ee": [
+        0
+      ],
+      "qcom,ipa-hw-mode": [
+        0
+      ],
+      "qcom,ipa-cfg-offset": [
+        1310720
+      ],
+      "reg": [
+        0,
+        65011712,
+        0,
+        540672,
+        0,
+        65028096,
+        0,
+        1032192
+      ]
+    },
+    "c11_ipam_sha256": "a0dbeda9e1d46674916ca81ca7d86bef855616d334e0ffa0d10864607fe66d55",
+    "family": "IPA_5_5",
+    "row": 23,
+    "APPS_WAN": {
+      "PROD": {
+        "client": 34,
+        "pipe": 2,
+        "channel": 11,
+        "if_tlv": 25,
+        "if_aos": 32,
+        "ee": 0,
+        "prefetch": 2,
+        "threshold": 3
+      },
+      "CONS": {
+        "client": 35,
+        "pipe": 24,
+        "channel": 1,
+        "if_tlv": 9,
+        "if_aos": 9,
+        "ee": 0,
+        "prefetch": 2,
+        "threshold": 3
+      },
+      "COAL_CONS": {
+        "client": 95,
+        "pipe": 23,
+        "channel": 4,
+        "if_tlv": 8,
+        "if_aos": 23,
+        "ee": 0,
+        "prefetch": 2,
+        "threshold": 3
+      },
+      "LOW_LAT_PROD": {
+        "client": 104,
+        "pipe": 4,
+        "channel": 9,
+        "if_tlv": 8,
+        "if_aos": 16,
+        "ee": 0,
+        "prefetch": 2,
+        "threshold": 3
+      },
+      "LOW_LAT_CONS": {
+        "client": 105,
+        "pipe": 32,
+        "channel": 8,
+        "if_tlv": 9,
+        "if_aos": 9,
+        "ee": 0,
+        "prefetch": 2,
+        "threshold": 3
+      },
+      "LOW_LAT_DATA_PROD": {
+        "client": 120,
+        "pipe": 10,
+        "channel": 5,
+        "if_tlv": 10,
+        "if_aos": 16,
+        "ee": 0,
+        "prefetch": 2,
+        "threshold": 3
+      },
+      "LOW_LAT_DATA_CONS": {
+        "client": 121,
+        "pipe": 33,
+        "channel": 10,
+        "if_tlv": 9,
+        "if_aos": 9,
+        "ee": 0,
+        "prefetch": 2,
+        "threshold": 3
+      }
+    },
+    "wda_observed": false
+  },
+  "simulations": [
+    "PASS simulated PLR PAS / SMP2P / DPM / WDA, 219 checks",
+    "PASS MPSS snapshot, 256 flag combinations, malformed metadata, no write or FIFO payload access",
+    "PASS RMTFS QMI 1033 checks, 44 RAM replies, decoder 632 B, QRTR 328 B, no hardware",
+    "PASS R59 radio metadata, arbitrary splits, duplicates, truncation, continuation and overlong input",
+    "PASS Pong QRTR + MPSS GLINK RAM rings, 337 checks, 152336 owner bytes",
+    "PASS 199 assertions, 9 QMI replies over GLINK + Pong QRTR RAM peer",
+    "PASS QMUX + PLR110 owner + Pong QRTR + GLINK simulated peer, 274 checks, 158008 owner bytes",
+    "PASS QMUX + PLR110 owner + Pong QRTR + GLINK simulated peer, 302 checks, 158008 owner bytes"
+  ]
+}

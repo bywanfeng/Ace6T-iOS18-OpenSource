@@ -69,7 +69,7 @@ R56+ 与 R57 的对比和主包摘要见 [审计报告](R57-RESULTS.md) 及 [机
 | R46 | [`work/full74/REVIEW-46.md`](../work/full74/REVIEW-46.md) / [`HELLO-46.md`](../work/full74/HELLO-46.md) | 首次进 Hello 界面，记录早期 `SpringBoard` `addObject:nil` 与 `work interval` 崩溃 |
 | R44–R45 | [`work/full74/READ-44.md`](../work/full74/READ-44.md) / [`REVIEW-44.md`](../work/full74/REVIEW-44.md) / [`REVIEW-45.md`](../work/full74/REVIEW-45.md) | APFS 三卷、看门狗与早期显示联调 |
 
-更早轮次见 `work/full74/REVIEW-*.md` 与历史归档 [archive/gpt-handoff-r50/](archive/gpt-handoff-r50/README.md)（注意历史交接文档可能过时）。
+更早轮次见 `work/full74/REVIEW-*.md` 与历史归档 私有研发仓库中的 R50 交接归档（注意历史交接文档可能过时）。
 
 ## 当前遗留问题清单
 
