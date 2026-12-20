@@ -3,6 +3,7 @@
 #include "PlrInbox.hpp"
 #include "PlrVolumeLease.hpp"
 #include "PlrLifetime.h"
+#include "PlrRadioMap.h"
 #include "PlrBoardOwner.hpp"
 #include "PlrCarveCheck.h"
 #include <IOKit/IOPlatformExpert.h>

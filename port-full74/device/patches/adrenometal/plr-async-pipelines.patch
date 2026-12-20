@@ -1,0 +1,130 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index cc83ddb..bc14a65 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -203,6 +203,29 @@ static bool plrMetalClock() {
+  }();
+  return enabled;
+ }
++
++// PLR63 compile lanes. Keep the asynchronous Metal API off the caller's
++// stack, with at most two expensive compiler invocations per process here.
++// Deliver on a separate pool so a client can enqueue and wait on another PSO.
++static void plrCompilePSO(dispatch_block_t work) {
++ static dispatch_queue_t lanes[2];
++ static dispatch_once_t once;
++ static std::atomic<unsigned> next{0};
++ dispatch_once(&once,^{
++  auto attr=dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0);
++  lanes[0]=dispatch_queue_create("org.unixnu.plr63.pipeline.0",attr);
++  lanes[1]=dispatch_queue_create("org.unixnu.plr63.pipeline.1",attr);
++ });
++ dispatch_async(lanes[next.fetch_add(1,std::memory_order_relaxed)&1u],^{
++  @autoreleasepool { work(); }
++ });
++}
++static void plrDeliverPSO(dispatch_block_t work) {
++ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
++  @autoreleasepool { work(); }
++ });
++}
++// End PLR63 compile lanes
+ struct PlrMetalScope {
+  unsigned stage;
+  uint64_t start;
+@@ -6641,18 +6664,24 @@ - (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d compl
+ // iPadOS 27's QuartzCore builds its backdrop compute pipelines (Liquid Glass luma, backdrop capture) with this short form: unanswered, the
+ // render server got nil and aborted with "Metal failed to build compute pipeline" on the first backdrop (a respring).
+ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d completionHandler:(void (^)(id<MTLComputePipelineState>,NSError *))handler {
+- NSError *error=nil;
+- id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error];
+- if(handler)handler(state,error);
++ MTLComputePipelineDescriptor *snapshot=[d copy];
++ plrCompilePSO(^{
++  NSError *error=nil;
++  id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:snapshot options:MTLPipelineOptionNone reflection:nil error:&error];
++  if(handler)plrDeliverPSO(^{ handler(state,error); });
++ });
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
+  return [(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:error];
+ }
+ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
+                             completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
+- id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:d options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ MTLComputePipelineDescriptor *snapshot=[d copy];
++ plrCompilePSO(^{
++  NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
++  id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithDescriptor:snapshot options:options reflection:&reflection error:&error];
++  if(handler)plrDeliverPSO(^{ handler(state,reflection,error); });
++ });
+ }
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error {
+  return [(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:error];
+@@ -6718,8 +6747,6 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+  if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
+  return (id<MTLRenderPipelineState>)state;
+ }
+-// The asynchronous forms make the pipeline on the caller's thread and call the handler before returning, as the library's
+-// newFunctionWithName:constantValues:completionHandler: does (RenderBox's pipeline loader, Core Image's bilateral solver).
+ // A tile pipeline (MTLTileRenderPipelineDescriptor): the runtime compiles the tile function as a compute kernel under the descriptor's
+ // colour formats; a render encoder dispatches it per tile of its pass.
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+@@ -6760,29 +6787,42 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+ }
+ - (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
+- id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithTileDescriptor:d options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ MTLTileRenderPipelineDescriptor *snapshot=[d copy];
++ plrCompilePSO(^{
++  NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
++  id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithTileDescriptor:snapshot options:options reflection:&reflection error:&error];
++  if(handler)plrDeliverPSO(^{ handler(state,reflection,error); });
++ });
+ }
+ - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler {
+- NSError *error=nil;id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d error:&error];
+- handler(state,error);
++ MTLRenderPipelineDescriptor *snapshot=[d copy];
++ plrCompilePSO(^{
++  NSError *error=nil;id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:snapshot error:&error];
++  if(handler)plrDeliverPSO(^{ handler(state,error); });
++ });
+ }
+ - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                            completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
+- id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ MTLRenderPipelineDescriptor *snapshot=[d copy];
++ plrCompilePSO(^{
++  NSError *error=nil;MTLRenderPipelineReflection *reflection=nil;
++  id<MTLRenderPipelineState> state=[(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:snapshot options:options reflection:&reflection error:&error];
++  if(handler)plrDeliverPSO(^{ handler(state,reflection,error); });
++ });
+ }
+ - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function completionHandler:(MTLNewComputePipelineStateCompletionHandler)handler {
+- NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function error:&error];
+- handler(state,error);
++ plrCompilePSO(^{
++  NSError *error=nil;id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function error:&error];
++  if(handler)plrDeliverPSO(^{ handler(state,error); });
++ });
+ }
+ - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
+                           completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+- NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
+- id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function options:options reflection:&reflection error:&error];
+- handler(state,reflection,error);
++ plrCompilePSO(^{
++  NSError *error=nil;MTLComputePipelineReflection *reflection=nil;
++  id<MTLComputePipelineState> state=[(id<MTLDevice>)self newComputePipelineStateWithFunction:function options:options reflection:&reflection error:&error];
++  if(handler)plrDeliverPSO(^{ handler(state,reflection,error); });
++ });
+ }
+ // SPI: a precompiled pipeline library (RenderBox.framework/default.pipelinelib) holds Apple GPU binaries. None is opened; the caller logs the
+ // error and builds its pipelines from the shader library instead (RB::Device::render_pipeline_state).

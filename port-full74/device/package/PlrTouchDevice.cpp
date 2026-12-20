@@ -14,6 +14,8 @@
 #endif
 #include "PlrTouchDevice.hpp"
 #include "TouchDescriptor.inc"
+extern "C" void plr_hid_accepted(unsigned);
+extern "C" void plr_ui_activity(void);
 #if TARGET_OS_OSX || !TARGET_OS_IOS
 #error iOS ABI required
 #endif
@@ -36,6 +38,7 @@ struct Notification {
     const uint16_t *xs;
     const uint16_t *ys;
     const uint8_t *ids;
+    bool accepted = false;
 };
 
 IOLock *registry=nullptr;
@@ -258,20 +261,42 @@ class PlrTouchDevice final : public IOHIDDevice {
         it->release();
         return found;
     }
+    // Accessed exclusively inside the device workloop gate, including retry
+    // and drain. Cache only a positive lookup for this gesture. The registry
+    // owns all objects: no child pointer or retain survives the iterator.
+    SInt32 consumerGeneration=0;
+    bool consumerKnown=false;
+    bool consumerReady() {
+        const SInt32 generation=IORegistryEntry::getGenerationCount();
+        if(consumerKnown && route.held() && generation==consumerGeneration)return true;
+        consumerKnown=false;
+        if(!hasConsumer(this,4))return false;
+        consumerGeneration=generation;
+        consumerKnown=generation==IORegistryEntry::getGenerationCount();
+        return true;
+    }
     static int send(void *context,const uint8_t *bytes,size_t count) {
         auto *self=static_cast<PlrTouchDevice *>(context);
-        if(!self->online || !hasConsumer(self,4)) return kIOReturnNotReady;
+        if(!self->online || !self->consumerReady()) return kIOReturnNotReady;
         auto *buffer=IOBufferMemoryDescriptor::withBytes(bytes,count,kIODirectionNone);
-        if(!buffer) return kIOReturnNoMemory;
+        if(!buffer) {self->consumerKnown=false;return kIOReturnNoMemory;}
         IOReturn result=self->handleReport(buffer,kIOHIDReportTypeInput,0);
         buffer->release();
+        if(result!=kIOReturnSuccess)self->consumerKnown=false;
         return result;
     }
     static IOReturn process(OSObject *owner,void *arg,void *,void *,void *) {
         auto *self=OSDynamicCast(PlrTouchDevice,owner);
         if(!self || !self->online) return kIOReturnNotReady;
-        const auto &n=*static_cast<Notification *>(arg);
+        auto &n=*static_cast<Notification *>(arg);
+        const bool held=self->route.held()!=0;
         const auto result=self->route.publish(n.count,n.xs,n.ys,n.ids);
+        // Exclude unchanged polls, invalid inputs and failed HID submissions.
+        if(result.sent && result.accepted()) {
+            n.accepted=true;
+            plr_hid_accepted(n.count ? (held ? 2u : 1u) : 3u);
+            plr_ui_activity();
+        }
         self->reconcileTimer();
         unsigned flag=result.output?8u:n.count>1?4u:n.count?1u:2u;
         if(result.sent && !(self->logged&flag)){
@@ -293,7 +318,9 @@ class PlrTouchDevice final : public IOHIDDevice {
         if(!self) return kIOReturnBadArgument;
         if(self->timer) self->timer->cancelTimeout();
         self->armed=false;
+        self->consumerKnown=false;
         int status=self->route.close().output;
+        self->consumerKnown=false;
         self->online=false;
         return status;
     }
@@ -438,8 +465,7 @@ bool plr_touch_snapshot(IOService *service,plrtouch::Stats *out) {
 void plr_touch_edge_diag(PlrEdgeDiag *out) {
     if(out)*out=edge::diag;
 }
-extern "C" bool ace6t_publish_physical_touch(unsigned count,const uint16_t *xs,
-                                             const uint16_t *ys,const uint8_t *ids) {
+static bool publishTouch(Notification &n) {
     auto *guard=__atomic_load_n(&registry,__ATOMIC_ACQUIRE);
     if(!guard) return false;
     IOLockLock(guard);
@@ -447,8 +473,18 @@ extern "C" bool ace6t_publish_physical_touch(unsigned count,const uint16_t *xs,
     if(d)d->retain();
     IOLockUnlock(guard);
     if(!d)return false;
-    Notification n{count,xs,ys,ids};
     bool result=d->receive(n);
     d->release();
     return result;
+}
+bool plr_touch_publish_contacts(const plrtouch::Contacts &c,bool &accepted) {
+    Notification n{c.count,c.xs,c.ys,c.ids};
+    const bool ok=publishTouch(n);
+    accepted=ok && n.accepted;
+    return ok;
+}
+extern "C" bool ace6t_publish_physical_touch(unsigned count,const uint16_t *xs,
+                                             const uint16_t *ys,const uint8_t *ids) {
+    Notification n{count,xs,ys,ids};
+    return publishTouch(n);
 }

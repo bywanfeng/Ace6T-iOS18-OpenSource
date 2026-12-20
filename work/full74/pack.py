@@ -68,6 +68,22 @@ def pack():
     assert not offset and not rd and kernel[56:60]==b'ARMd' and size<=res<0x4000000
     fd=(B/'FV/SILICIUM_UEFI.fd').read_bytes()
     assert len(fd)==0x300000 and struct.unpack_from('<I',fd)[0]==0x14000400
+    import plrloader
+    loader_state=plrloader.check(payload)
+    # A loader with a real AudioPdHeap must never be paired with the
+    # previous attach/SCM owner merely because its FAT is still available.
+    kernel_check=(D.parents[1]/kc['file']).read_bytes()
+    assert digest(kernel_check)==kc['sha256']==payload['files']['EFI/UniXNU/Payloads/kernel.macho']
+    assert b'PLR audio v1 phase=' in kernel_check and b'assign=0 audio_dma=0 play=0' in kernel_check
+    assert b'PLR audio HAL maps=' not in kernel_check
+    if loader_state['driver']['local_diag']:
+        assert {'plr-ui-lag=1','plr-spi4=1'}<=set(payload['kernel_args'])
+        assert b'PLR rmap v1 valid=' in kernel_check and b'PLR rspan v1 id=' in kernel_check
+    del kernel_check
+    loader_meta=plrloader.verify_firmware(fd,c11.a,driver,fv)
+    loader_receipt=plrloader.encode(loader_state)
+    loader_meta.update(receipt_sha256=digest(loader_receipt),inputs=len(loader_state['inputs']),
+                       diagnostic=loader_state['driver']['local_diag'])
     nonce=secrets.token_hex(8)
     with tempfile.TemporaryDirectory(dir=D/'tmp') as temp:
         t=Path(temp)
@@ -109,7 +125,7 @@ def pack():
                     stock_offset=0x8800000,marker='/sys/firmware/devicetree/base/chosen/unixnu,plr110-full74',
                     firmware=digest(fd),board_dt=digest(board_tree),darwinboot=digest(driver),payload=payload,kernel=kc['sha256'],
                     firmware_modules=modules,transfer='PLR18USB',volume_bytes=8659980407,
-                    diagnostic_return=False,ios_booted=False)
+                    loader_checks=loader_meta,diagnostic_return=False,ios_booted=False)
         dest=O/nonce
         dest.mkdir()
         for n in ['boot.img','prelude.elf','prelude.bin','Layout.h']:(t/n).replace(dest/n)
@@ -117,6 +133,7 @@ def pack():
         (dest/'c11-provenance.json').write_text(json.dumps(manifest,indent=2)+'\n')
         import shutil
         (dest/'source').mkdir()
+        (dest/'source/plr-loader.json').write_bytes(loader_receipt)
         # Archive the locator with the image. A later build rewrites the live
         # FAT and its extent while a previous boot may still be on screen.
         (dest/'source/kernel-extent.json').write_text(json.dumps(extent,indent=2)+'\n')
@@ -189,6 +206,14 @@ def pack():
         for file in D.iterdir():
             if file.is_file() and file.suffix in ('.py','.h','.S','.c','.inf','.sh','.command'):
                 shutil.copy2(file,dest/'source'/file.name)
+        # The device protocol, collector and readers must remain reviewable
+        # together even if the development tree moves on during a capture.
+        if payload['gpuaddon_checks'].get('data_space_v1'):
+            readers=dest/'source/tools'
+            readers.mkdir()
+            for file in ('check-plr-ui.py','check-plr-swipe.py','check-plr-session.py',
+                         'check-plr-run.py','check-plr-lag.py','check-plr-prefix.py','watch-ios-log.py'):
+                shutil.copy2(port.parent/'tools'/file,readers/file)
         # Recovery reads out/pending for the previous submitted boot.
         # Offline builds during that window must not change its identity.
         if 'plr-spi4=1' in payload['kernel_args']:

@@ -69,7 +69,7 @@ index e8a41f9..c6e800f 100644
    if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
    if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
    if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; goto Fail; }
-@@ -1016,6 +1028,24 @@ Boot (
+@@ -1016,6 +1028,33 @@ Boot (
    Args->DeviceTreeLength = (UINT32)TreeSize;
    CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));
    CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
@@ -80,9 +80,18 @@ index e8a41f9..c6e800f 100644
 +    Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType,
 +                                 EFI_SIZE_TO_PAGES (AudioHeapBytes), &Candidate);
 +    if (!EFI_ERROR (Status)) {
++      // PLR110 prelude.c admits this low DXE heap only after the FDT check.
++      // Never zero an arbitrary DMA32 address returned by a mismatched map.
++      if ((Candidate & (EFI_PAGE_SIZE - 1)) != 0 ||
++          Candidate < 0xbbd40000ULL ||
++          Candidate > 0xc2240000ULL - AudioHeapBytes) {
++        gBS->FreePages (Candidate, EFI_SIZE_TO_PAGES (AudioHeapBytes));
++        Status = EFI_COMPROMISED_DATA;
++        goto Fail;
++      }
 +      AudioHeapAddress = Candidate;
 +      ZeroMem ((VOID *)(UINTN)AudioHeapAddress, AudioHeapBytes);
-+      WriteBackDataCacheRange ((VOID *)(UINTN)AudioHeapAddress, AudioHeapBytes);
++      DarwinFlush (AudioHeapAddress, AudioHeapBytes);
 +      WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + AudioHeapOffset), AudioHeapAddress);
 +      WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + AudioHeapOffset + 8), AudioHeapBytes);
 +      DEBUG ((DEBUG_ERROR, "DARWINBOOT: Audio PD heap pa=0x%lx size=0x%lx\n", AudioHeapAddress, (UINT64)AudioHeapBytes));
@@ -94,7 +103,7 @@ index e8a41f9..c6e800f 100644
    if (Request->Ramdisk != NULL) {
      if (KeepPacked) { CopyMem ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize); }
      else { CopyRamdisk ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize, RamdiskPacked); }
-@@ -1213,6 +1243,7 @@ Fail:
+@@ -1213,6 +1252,7 @@ Fail:
    if (Policies != NULL) { FreePool (Policies); }
    if (TreePath != NULL) { FreePool (TreePath); }
    if (Map != NULL) { FreePool (Map); }

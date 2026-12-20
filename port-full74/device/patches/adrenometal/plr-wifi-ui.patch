@@ -1,0 +1,217 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index 4015aea..a24259b 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -38,6 +38,9 @@
+ #include "PrimeShaders.h"
+ #endif
+ #include "ExceptionDiag.h"
++#if !TARGET_OS_OSX
++#include "PlrWifiUI.h"
++#endif
+ 
+ #if TARGET_OS_OSX
+ #include "IOGPUMetalDeviceShim.h"
+@@ -948,6 +951,9 @@ - (id)initWithAcceleratorPort:(unsigned)port {
+     self = [super init];
+     if (!self || !port) return nil;
+     if (publish::bootArgSet("plr-ui-lag=1")) setenv("PLR_METAL_CLOCK", "1", 1);
++    if (getprogname() && !strcmp(getprogname(), "Preferences") &&
++        publish::bootArgSet("plr-a829=1") && publish::bootArgSet("wd=1") &&
++        !publish::bootArgSet("plr-wifi-ui=0")) plrwifiui::start();
+     if (publish::plrIconCpu(getprogname(), getenv("PLR_ICON_CPU"))) {
+         publish::plrMetalEvent(0);
+         return nil;
+diff --git a/PlrWifiUI.h b/PlrWifiUI.h
+new file mode 100644
+index 0000000..a88998f
+--- /dev/null
++++ b/PlrWifiUI.h
+@@ -0,0 +1,187 @@
++// SPDX-License-Identifier: MIT
++// PLR110 / D74AP 22G100. WiFiKit asks its UI delegate about proximity
++// sharing before entering a synchronous ten-second SFClient wait. Answer
++// with the original capability intersected with the transport available
++// on this board. Do not open a BT client, prompt, or inspect credentials.
++#pragma once
++#include <atomic>
++#include <ctime>
++#include <cstring>
++#include <dlfcn.h>
++#include <mach-o/dyld.h>
++#include <mach-o/loader.h>
++#include <objc/runtime.h>
++#include <IOKit/IOKitLib.h>
++#include <os/log.h>
++
++namespace plrwifiui {
++enum class Observation { Unknown, Absent, Present };
++
++// Positive control: the published accelerator that loaded this bundle.
++// A failed/denied enumeration, invalid iterator, or a visible controller
++// must leave the original delegate answer intact.
++template<class Lookup> static Observation transport(Lookup lookup) {
++    if (lookup("IOAcceleratorES") != Observation::Present) return Observation::Unknown;
++    // Names consumed by 22G100 /usr/sbin/bluetoothd. Also defer to a
++    // generic HCI driver if a future build publishes one.
++    const char *const names[] = {"AppleBluetoothModule", "AppleSunriseBluetooth",
++                               "AppleSunriseBluetoothIPC", "IOBluetoothHCIController"};
++    for (const auto *name : names) {
++        const Observation state = lookup(name);
++        if (state != Observation::Absent) return state;
++    }
++    return Observation::Absent;
++}
++
++struct Evidence {
++    std::atomic<uint64_t> absentAt{0};
++    void publish(Observation observation, uint64_t started) {
++        absentAt.store(observation == Observation::Absent ? started : 0, std::memory_order_release);
++    }
++    bool supports(bool original, uint64_t now) const {
++        const auto stamp = absentAt.load(std::memory_order_acquire);
++        return original && !(stamp && now >= stamp && now - stamp < 3 * NSEC_PER_SEC);
++    }
++};
++
++struct Registry {
++    void *library = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOLOAD | RTLD_NOW);
++    template<class Fn> Fn symbol(const char *name) const {
++        return library ? reinterpret_cast<Fn>(dlsym(library, name)) : nullptr;
++    }
++    decltype(&IOServiceMatching) matching = symbol<decltype(matching)>("IOServiceMatching");
++    decltype(&IOServiceGetMatchingServices) services = symbol<decltype(services)>("IOServiceGetMatchingServices");
++    decltype(&IOIteratorNext) next = symbol<decltype(next)>("IOIteratorNext");
++    decltype(&IOIteratorIsValid) valid = symbol<decltype(valid)>("IOIteratorIsValid");
++    decltype(&IOObjectRelease) release = symbol<decltype(release)>("IOObjectRelease");
++
++    Observation lookup(const char *name) const {
++        if (!matching || !services || !next || !valid || !release) return Observation::Unknown;
++        auto dictionary = matching(name);
++        if (!dictionary) return Observation::Unknown;
++        io_iterator_t it = IO_OBJECT_NULL;
++        // Consumes the dictionary even on failure.
++        kern_return_t rc = services(0, dictionary, &it);
++        // XNU 11417: copyExistingServices leaves a null set on no match.
++        // IOUserIterator::withIterator(NULL) yields MACH_PORT_NULL with
++        // KERN_SUCCESS. Never classify a failed RPC as an empty result.
++        if (!it) return rc == KERN_SUCCESS ? Observation::Absent : Observation::Unknown;
++        Observation result = Observation::Unknown;
++        if (rc == KERN_SUCCESS) {
++            io_object_t object = next(it);
++            if (object) {
++                result = Observation::Present;
++                release(object);
++            } else if (valid(it)) {
++                result = Observation::Absent;
++            }
++        }
++        release(it);
++        return result;
++    }
++};
++
++static Evidence evidence;
++static void refresh() {
++    // Single asynchronous chain. No overlapping queries or late callbacks
++    // replacing a newer generation. Count elapsed probe time in freshness.
++    static const Registry registry;
++    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++    auto state = transport([](const char *name) { return registry.lookup(name); });
++    static int previous = -1;
++    // Require two independent complete misses. On any error or publication
++    // revoke the negative cache immediately.
++    evidence.publish(previous == int(state) ? state : Observation::Unknown, start);
++    if (previous != int(state)) {
++        previous = int(state);
++        os_log(OS_LOG_DEFAULT, "PLR wifiui v1 transport=%{public}d", previous);
++    }
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
++                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refresh(); });
++}
++
++static bool correctImage(const mach_header *header) {
++    constexpr uint8_t uuid[] = {0xf5,0x89,0x18,0xb2,0x99,0x4c,0x31,0x2c,
++                                0x9d,0x77,0x71,0x19,0x09,0x6f,0x05,0x82};
++    if (!header || header->magic != MH_MAGIC_64 || header->filetype != MH_DYLIB ||
++        header->ncmds > 512 || header->sizeofcmds > 65536) return false;
++    auto bytes = reinterpret_cast<const uint8_t *>(header) + sizeof(mach_header_64);
++    size_t remaining = header->sizeofcmds;
++    for (unsigned i = 0; i < header->ncmds; ++i) {
++        if (remaining < sizeof(load_command)) return false;
++        const auto *cmd = reinterpret_cast<const load_command *>(bytes);
++        if (cmd->cmdsize < sizeof(load_command) || cmd->cmdsize > remaining || cmd->cmdsize % 8) return false;
++        if (cmd->cmd == LC_UUID)
++            return cmd->cmdsize == sizeof(uuid_command) &&
++                !memcmp(reinterpret_cast<const uuid_command *>(cmd)->uuid, uuid, sizeof uuid);
++        remaining -= cmd->cmdsize;
++        bytes += cmd->cmdsize;
++    }
++    return false;
++}
++
++using Capability = BOOL (*)(id, SEL);
++static Capability original;
++static BOOL supports(id object, SEL selector) {
++    BOOL advertised = original(object, selector);
++    bool result = evidence.supports(advertised, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
++    os_log(OS_LOG_DEFAULT, "PLR wifiui v1 offered=%{public}d sharing=%{public}d", int(advertised), int(result));
++    return result;
++}
++
++static bool install(Class cls, const mach_header *header) {
++    if (!cls || !correctImage(header)) return false;
++    SEL selector = sel_registerName("supportsWiFiPasswordSharing");
++    Method method = class_getInstanceMethod(cls, selector);
++    if (!method || method == class_getInstanceMethod(class_getSuperclass(cls), selector)) return false;
++    const char *types = method_getTypeEncoding(method);
++    if (!types || strcmp(types, "B16@0:8")) return false;
++    IMP imp = method_getImplementation(method);
++    if (!imp) return false;
++    const void *address = reinterpret_cast<const void *>(imp);
++#if __has_feature(ptrauth_calls)
++    address = ptrauth_strip(address, ptrauth_key_function_pointer);
++#endif
++    Dl_info info{};
++    if (!dladdr(address, &info) || info.dli_fbase != header) return false;
++    // Install once on the main queue. Never touch the other-network
++    // delegate, SFClient, or any authentication or keychain routine.
++    original = reinterpret_cast<Capability>(imp);
++    method_setImplementation(method, reinterpret_cast<IMP>(supports));
++    return true;
++}
++
++static void imageAdded(const mach_header *header, intptr_t) {
++    if (!correctImage(header)) return;
++    // dyld calls us for both existing and late-loaded images. No runtime
++    // class lookup, IORegistry access or loading within that callback.
++    dispatch_async(dispatch_get_main_queue(), ^{
++        static dispatch_once_t once;
++        dispatch_once(&once, ^{
++            auto cls = objc_lookUpClass("WFAirportViewController");
++            bool active = install(cls, header);
++            os_log(OS_LOG_DEFAULT, "PLR wifiui v1 installed=%{public}d", int(active));
++            if (active) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refresh(); });
++        });
++    });
++}
++
++static void start() {
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        // Both the dyld observer and the ObjC method live until process exit.
++        Dl_info self{};
++        const void *address = reinterpret_cast<const void *>(&start);
++#if __has_feature(ptrauth_calls)
++        address = ptrauth_strip(address, ptrauth_key_function_pointer);
++#endif
++        if (dladdr(address, &self) && self.dli_fname && dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD)) {
++            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++                _dyld_register_func_for_add_image(imageAdded);
++            });
++        } else {
++            os_log_error(OS_LOG_DEFAULT, "PLR wifiui v1 unpinned");
++        }
++    });
++}
++} // namespace plrwifiui

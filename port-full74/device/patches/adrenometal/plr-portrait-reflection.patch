@@ -1,0 +1,306 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1869,6 +1869,7 @@
+ 
+ // ---- libraries, functions, states ----
+ @interface NBLibrary : NBObject
++@property(nonatomic) BOOL plrPortrait;
+ @property(nonatomic) NmbLibrary *handle;
+ @property(nonatomic,strong) id storage;          // what keeps the metallib's bytes mapped: its functions' bitcode, for stitching
+ @property(nonatomic) const uint8_t *bytes;
+@@ -1886,6 +1887,7 @@
+ @property(nonatomic,strong) NSData *bitCodeHashData;
+ @property(nonatomic,strong) MTLFunctionConstantValues *constantValues;   // specialized with (nil: none), for the zero-rest rebuild of a refused pipeline
+ @end
++#include "PlrPortraitReflection.h"
+ @interface NBFunctionConstant : NSObject
+ @property(nonatomic,copy) NSString *name;
+ @property(nonatomic) MTLDataType type;
+@@ -1907,6 +1909,7 @@
+ static void libraryAirBytes(NBLibrary *library,const void *bytes,size_t length) {
+  const uint8_t *file=(const uint8_t *)bytes;
+  library.bytes=file;library.length=length;
++ library.plrPortrait=plrPortrait::matches(getprogname(),file,length);
+  if(length<8 || memcmp(file,"\xca\xfe\xba\xbe",4))return;
+  auto word=[&](size_t at) {return ((uint32_t)file[at]<<24)|((uint32_t)file[at+1]<<16)|((uint32_t)file[at+2]<<8)|file[at+3];};
+  const uint32_t count=word(4);
+@@ -2077,7 +2080,8 @@
+   if(error)*error=lookupErr;
+   return nil;
+  }
+- NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.sourceName=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
++ NBFunction *function=plrPortrait::wrap(self,name,handle);
++ if(!function){if(error)*error=nbError(@"invalid Core Image reflection");return nil;}
+  function.constantsText=text;function.library=self;function.constantValues=snapshot;if(error)*error=nil;return (id<MTLFunction>)function;
+ }
+ - (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
+@@ -2142,7 +2146,8 @@
+   if(told.fetch_add(1)<64)NBLOG(@"native-metal: function %@ refused: %@",name,lastError());
+   return nil;
+  }
+- NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.sourceName=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
++ NBFunction *function=plrPortrait::wrap(self,name,handle);
++ if(!function)return nil;
+  function.library=self;return (id<MTLFunction>)function;
+ }
+ // Shader priming (PrimeShaders.h): the function with each of its function constants set to zero, or nil.
+--- /dev/null
++++ b/PlrPortraitReflection.h
+@@ -0,0 +1,257 @@
++#pragma once
++
++// A narrow 22G100 reader, not a general AIR decoder. The matching predicate is
++// evaluated once at library load. Data stays owned by NBLibrary. Every returned
++// name and type is copied before we hand the function back to Core Image.
++#include <CommonCrypto/CommonDigest.h>
++#include <string_view>
++#include <string.h>
++#include <stdint.h>
++
++namespace plrPortrait {
++using Text = std::string_view;
++static bool matches(const char *process, const void *file, size_t size) {
++    if (size != 938240 || !process || strcmp(process, "cameracaptured") || !file) return false;
++    constexpr uint8_t expected[32] = {
++        0x08,0x69,0x4c,0xe1,0x23,0xc0,0x1a,0x36,0x7a,0x23,0x5b,0xca,0x5e,0xed,0x3e,0x65,
++        0xe0,0x2c,0x83,0x41,0x9e,0x1a,0x4c,0x66,0xda,0x12,0x88,0x70,0x5d,0x21,0x19,0xb8
++    };
++    uint8_t actual[32];
++    return CC_SHA256(file, (CC_LONG)size, actual) && !memcmp(expected, actual, sizeof actual);
++}
++
++// Byte offsets in the metallib and AIRR tables can be unaligned. Lengths are
++// capped before taking any subview, including for a negative vtable distance.
++struct Bytes {
++    const uint8_t *p;
++    size_t n;
++    bool has(size_t i, size_t len) const { return i <= n && len <= n-i; }
++    template<class T> T get(size_t i) const {
++        T v = 0;
++        if (has(i, sizeof v)) memcpy(&v, p+i, sizeof v);
++        return v;
++    }
++    bool tag(size_t i, const char *key) const {
++        return has(i,4) && !memcmp(p+i,key,4);
++    }
++    Text name(size_t i, size_t len) const {
++        if (len == 0 || len > 96 || !has(i,len+1) || p[i+len] || memchr(p+i,0,len)) return {};
++        return Text((const char *)p+i,len);
++    }
++};
++
++static Bytes findReflection(Bytes b, Text wanted) {
++    static_assert(sizeof(size_t) == 8, "64-bit offsets required");
++    if (!b.p || b.n != 938240 || !b.tag(0,"MTLB") || b.get<uint64_t>(16)!=b.n ||
++        wanted.empty() || wanted.size()>96) return {};
++    const size_t list = b.get<uint64_t>(24), bytes = b.get<uint64_t>(32);
++    if (list != 88 || !b.has(list+4,bytes) || b.get<uint32_t>(list) != 135) return {};
++    const size_t end = list+4+bytes;
++    if (!b.has(end,22) || !b.tag(end,"RLST") || b.get<uint16_t>(end+4)!=16) return {};
++    const size_t rl = b.get<uint64_t>(end+6), len = b.get<uint64_t>(end+14);
++    if (rl < end+22 || !b.has(rl,len) || len < 4 || b.get<uint32_t>(rl)!=135) return {};
++    size_t at = list+4;
++    for (unsigned i=0; i<135; ++i) {
++        const size_t size = b.get<uint32_t>(at);
++        if (size<8 || size>end-at || !b.tag(at+size-4,"ENDT")) return {};
++        const size_t stop = at+size-4;
++        Text name;
++        size_t off = 0;
++        unsigned type = 0;
++        for (size_t j=at+4; j<stop;) {
++            if (stop-j<6) return {};
++            const size_t count = b.get<uint16_t>(j+4);
++            if (count>stop-j-6) return {};
++            if (b.tag(j,"NAME")) {
++                if (!name.empty() || !count) return {};
++                name = b.name(j+6,count-1);
++                if (name.empty()) return {};
++            } else if (b.tag(j,"TYPE")) {
++                if (type || count!=1) return {};
++                type = b.p[j+6];
++            } else if (b.tag(j,"RFLT")) {
++                if (off || count!=8) return {};
++                off = b.get<uint64_t>(j+6);
++            }
++            j += 6+count;
++        }
++        at += size;
++        if (name!=wanted) continue;
++        if (type!=4 || off<4 || off>len-4) return {};
++        const size_t r = rl+off, sz = b.get<uint32_t>(r);
++        if (sz<32 || sz>len-off || !b.tag(r+4,"RBUF") || b.get<uint32_t>(r+8)!=sz-16 ||
++            !b.tag(r+sz-4,"ENDT")) return {};
++        for (size_t pad=0; pad<=12; ++pad) {
++            const size_t start = r+12+pad;
++            if (b.tag(start+4,"AIRR")) return {b.p+start, r+sz-4-start};
++            if (b.p[start]) break;
++        }
++        return {};
++    }
++    return {};
++}
++
++// FlatBuffers vtable / rel32 access to the verified RBUF. Traversal below is
++// fixed depth and has bounded counts. Reject absent fields and bad references.
++struct Air : Bytes {
++    size_t field(size_t table, size_t index) const {
++        if (!table || !has(table,4)) return 0;
++        const int64_t vt = (int64_t)table-get<int32_t>(table);
++        if (vt<8 || !has(vt,4)) return 0;
++        const size_t vs = get<uint16_t>(vt), ts = get<uint16_t>(vt+2);
++        if (vs<6+index*2 || (vs&1) || !has(vt,vs) || !has(table,ts)) return 0;
++        const size_t f = get<uint16_t>(vt+4+index*2);
++        return f>=4 && f+4<=ts ? table+f : 0;
++    }
++    size_t ptr(size_t slot) const {
++        const size_t off = get<uint32_t>(slot);
++        return off>=4 && has(slot+off,4) ? slot+off : 0;
++    }
++    size_t child(size_t t, size_t i) const {
++        const size_t slot = field(t,i);
++        return slot ? ptr(slot) : 0;
++    }
++    uint32_t value(size_t t, size_t i) const {
++        const size_t slot = field(t,i);
++        return slot ? get<uint32_t>(slot) : 0;
++    }
++    Text text(size_t t, size_t i) const {
++        const size_t s = child(t,i);
++        return s ? name(s+4,get<uint32_t>(s)) : Text{};
++    }
++    unsigned count(size_t vec, unsigned limit) const {
++        const unsigned c = get<uint32_t>(vec);
++        return vec && c<=limit && has(vec+4,4*c) ? c : 0;
++    }
++    size_t node(size_t vec, unsigned id, unsigned kind) const {
++        if (id >= count(vec,64)) return 0;
++        const size_t t = ptr(vec+4+4*id);
++        return value(t,0)==kind ? child(t,1) : 0;
++    }
++    MTLDataType simple(size_t vec, unsigned id) const {
++        if (node(vec,id,0x8100e)) return MTLDataTypeFloat;
++        const size_t v = node(vec,id,0x81011);
++        if (!v || !node(vec,value(v,3),0x8100e)) return MTLDataTypeNone;
++        switch (value(v,4)) {
++            case 2: return MTLDataTypeFloat2;
++            case 3: return MTLDataTypeFloat3;
++            case 4: return MTLDataTypeFloat4;
++            default: return MTLDataTypeNone;
++        }
++    }
++};
++} // namespace plrPortrait
++
++// Selectors consumed by -[CIKernel _initWithString:andCIKernelLibrary:...]
++// on 22G100. Keep all other NBFunctions on their original class and ABI.
++@interface PlrPortraitType : NSObject
++@property(nonatomic) MTLDataType dataType;
++@property(nonatomic,copy) NSString *typeName;
++@property(nonatomic,copy) NSArray *members;
++@end
++@implementation PlrPortraitType
++@end
++
++@interface PlrPortraitArgument : NSObject
++@property(nonatomic,copy) NSString *name;
++@property(nonatomic,strong) PlrPortraitType *dataTypeDescription;
++@end
++@implementation PlrPortraitArgument
++- (NSUInteger)type { return MTLBindingTypeBuffer; }
++- (MTLDataType)dataType { return _dataTypeDescription.dataType; }
++@end
++
++@interface PlrPortraitFunction : NBFunction
++@property(nonatomic,strong) PlrPortraitType *returnType;
++@property(nonatomic,copy) NSArray<PlrPortraitArgument *> *arguments;
++@end
++@implementation PlrPortraitFunction
++@end
++
++namespace plrPortrait {
++static NSString *copyName(Text s) {
++    return s.empty() ? nil : [[NSString alloc] initWithBytes:s.data() length:s.size() encoding:NSASCIIStringEncoding];
++}
++static PlrPortraitType *describe(const Air &a, size_t vec, unsigned id) {
++    PlrPortraitType *result = [PlrPortraitType new];
++    result.dataType = a.simple(vec,id);
++    if (result.dataType != MTLDataTypeNone) return result;
++    const size_t st = a.node(vec,id,0x8101c);
++    const Text type = a.text(st,3);
++    const size_t members = a.child(st,4);
++    const unsigned n = a.count(members,4);
++    if (!((type=="coreimage::Destination" && n==1) || (type=="coreimage::Sampler" && n==4))) return nil;
++    result.dataType = MTLDataTypeStruct;
++    result.typeName = copyName(type);
++    NSMutableArray *list = [NSMutableArray arrayWithCapacity:n];
++    for (unsigned i=0; i<n; ++i) {
++        const size_t m = a.node(vec,a.get<uint32_t>(members+4+4*i),0x8101b);
++        const unsigned mid = a.value(m,2);
++        const Text label = a.text(m,3);
++        MTLDataType mt = MTLDataTypeNone;
++        if (i+1==n && label==(n==1?"c":"dc") && a.simple(vec,mid)==MTLDataTypeFloat2) mt=MTLDataTypeFloat2;
++        if (n==4 && i==0 && label=="t" && a.node(vec,mid,0x82004)) mt=MTLDataTypeTexture;
++        if (n==4 && i==1 && label=="s" && a.node(vec,mid,0x82012)) mt=MTLDataTypeSampler;
++        if (n==4 && i==2 && label=="m") {
++            const size_t p = a.node(vec,mid,0x81016);
++            const size_t matrix = a.node(vec,a.value(p,3),0x81013);
++            if (matrix && a.node(vec,a.value(matrix,3),0x8100e) &&
++                a.value(matrix,4)==4 && a.value(matrix,5)==4) mt=MTLDataTypePointer;
++        }
++        if (mt==MTLDataTypeNone) return nil;
++        PlrPortraitArgument *member = [PlrPortraitArgument new];
++        member.name = copyName(label);
++        member.dataTypeDescription = [PlrPortraitType new];
++        member.dataTypeDescription.dataType = mt;
++        [list addObject:member];
++    }
++    result.members = list;
++    return result;
++}
++
++static PlrPortraitFunction *reflect(const uint8_t *file, size_t size, NSString *name) {
++    const char *utf8 = name.UTF8String;
++    if (!utf8 || [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding]!=strlen(utf8)) return nil;
++    const Air a{findReflection({file,size},utf8)};
++    if (!a.p || !a.tag(4,"AIRR")) return nil;
++    const size_t vec = a.child(a.ptr(0),1);
++    const size_t function = a.node(vec,0,4);
++    if (a.text(function,0)!=utf8) return nil;
++    const size_t signature = a.child(function,1), indices = a.child(signature,1);
++    const unsigned count = a.count(indices,16);
++    if (!count) return nil;
++    PlrPortraitType *result = describe(a,vec,a.value(signature,0));
++    if (result.dataType!=MTLDataTypeFloat4) return nil;
++    NSMutableArray *args = [NSMutableArray arrayWithCapacity:count];
++    for (unsigned i=0; i<count; ++i) {
++        const size_t arg = a.node(vec,a.get<uint32_t>(indices+4+4*i),0x80002);
++        PlrPortraitArgument *item = [PlrPortraitArgument new];
++        item.name = copyName(a.text(arg,1));
++        item.dataTypeDescription = describe(a,vec,a.value(arg,0));
++        if (!item.name || !item.dataTypeDescription) return nil;
++        [args addObject:item];
++    }
++    PlrPortraitFunction *f = [PlrPortraitFunction new];
++    f.returnType = result;
++    f.arguments = args;
++    return f;
++}
++
++// Every successful lookup retains the original, owned Rust handle. On malformed
++// reflection, release it and report lookup failure so Core Image can use CIKL.
++static NBFunction *wrap(NBLibrary *library, NSString *name, NmbFunction *handle) {
++    const MTLFunctionType type = (MTLFunctionType)nmb_function_type(handle);
++    NBFunction *function;
++    if (library.plrPortrait) {
++        function = type==MTLFunctionTypeVisible ? reflect(library.bytes,library.length,name) : nil;
++        if (!function) { nmb_function_release(handle); return nil; }
++    } else {
++        function = [NBFunction new];
++    }
++    function.handle = handle;
++    function.name = name;
++    function.sourceName = name;
++    function.functionType = type;
++    return function;
++}
++} // namespace plrPortrait

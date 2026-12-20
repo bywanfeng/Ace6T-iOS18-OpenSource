@@ -1,0 +1,50 @@
+{
+  "archive": "iPhone15,3_18.6.2_22G100_Restore.ipsw",
+  "sha256": "3dfd375a04461c8daf75f8ff2157f9da385864d3cf1e978c1ce9678188295f8c",
+  "bytes": 9312270690,
+  "kernelcache_sha256": "6a90ce97f3b8927c69235a0cf01b0d01a16f36b30dcc15fcf5a0f2d695df1c9d",
+  "components": {
+    "KernelCache": {
+      "path": "kernelcache.release.iphone15",
+      "sha256": "d006b6459c113e29cba20468c24e641d1aa3cf3f914600174c53ead06fc58628",
+      "manifest_digest": "d3c816f5dbbc4e45cbb5c765449b36ae1f29eee9546b344993e3332ae688cab69fef5bd340007733355e8bdbfdaeb557"
+    },
+    "DeviceTree": {
+      "path": "Firmware/all_flash/DeviceTree.d74ap.im4p",
+      "sha256": "ceb3630044f9fad47e03326bb01a1b94c1bcd4aae44957db60647a9b473e0b40",
+      "manifest_digest": "a1d72a83f2dc32321a2d8daa048bf8f9ab30ee3ef2908e990c615dd6633aaf6c18ff97d10ebeb669f4fbe9cf33062356"
+    },
+    "StaticTrustCache": {
+      "path": "Firmware/043-19426-102.dmg.aea.trustcache",
+      "sha256": "ed56ee1a360202f4577fd2b52b0aad756497a6b4eb5e304125a9749cc4bfc2a3",
+      "manifest_digest": "48df13996b5eb39ae0db50de848861ec86f7113aed440428e4cb85680cfb8cdeac24eda38553b29e9f979be34c8bee6a"
+    },
+    "Cryptex1,SystemTrustCache": {
+      "path": "Firmware/043-19185-102.dmg.aea.trustcache",
+      "sha256": "c0e6ac4cd70eaa5c22f5c370bdba234cf1d509e9d679780dce3c4b86eb1e9665",
+      "manifest_digest": "f4138a2f25016ed77aaddf64f388109265c45b737e90d4352510b398ded412d2da6f1c7b026f9918df6766ce99f38d08"
+    },
+    "Cryptex1,SystemOS": {
+      "path": "043-19185-102.dmg.aea",
+      "sha256": "ae4efb659d4d076da839456f969c869a679d50a34a093e209f81f9023ad46505",
+      "manifest_digest": "22f05af7b84d28ec017ee3adf5a043b3b0f9c6f5d055b90b791220a43e5b0afbd498a407bae0ea76962662a99522f970"
+    },
+    "OS": {
+      "path": "043-19426-102.dmg.aea",
+      "sha256": "fc32aad284eb6308f449eac9cface726d116f4c80d3bb96111a6301d2ac99482",
+      "manifest_digest": "52ef95b3c40cc0aab72c99ca8c705b359797f0ee6debd6b61246f3927e05453c98196139c45cec09a0c756cb27905e66"
+    }
+  },
+  "volumes": {
+    "SystemOS": {
+      "image_bytes": 4292870144,
+      "image_sha256": "b430f1abd2a44657dd54b7f3ec5a23603a69692f66fa8f7c9489602a768fda8a",
+      "volume_uuid": "A488FE03-7FF4-4B6C-A78C-FDCDB70B7AC6"
+    },
+    "OS": {
+      "image_bytes": 8170504192,
+      "image_sha256": "7c71d87a4b9c83ee759b9c62868483e7aa48645c6805146f6659e0c20bfe5834",
+      "volume_uuid": "F30991EC-B06F-4B9D-83A9-042FB2F24CB7"
+    }
+  }
+}

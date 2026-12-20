@@ -1,0 +1,722 @@
+{
+  "inputs": {
+    "kernelcache_sha256": "6a90ce97f3b8927c69235a0cf01b0d01a16f36b30dcc15fcf5a0f2d695df1c9d",
+    "entry": "com.apple.kernel"
+  },
+  "functions": [
+    {
+      "original": "0xfffffff00866f438",
+      "original_size": 40,
+      "original_sha256": "62411c0d66863eb7367db354fcb54f217d9b1e9dd48a2b0162745a9edeec9917",
+      "native_symbol": "_PE_parse_boot_argn",
+      "evidence": "22G100 D74AP. 232 corresponding references in 22 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d53d4",
+      "original_size": 44,
+      "original_sha256": "3de2a270f449471fb5c30ee95f7701fdcd445ba56ed58feb16596aeb90139c75",
+      "native_symbol": "_vnode_mount",
+      "evidence": "22G100 D74AP. 126 corresponding references in 3 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0086715ac",
+      "original_size": 44,
+      "original_sha256": "4c7617339ea09852d04df7a13c7726389cedfde9f1c1d13331f532caf33608a7",
+      "native_symbol": "_PE_i_can_has_debugger",
+      "evidence": "22G100 D74AP. 55 corresponding references in 11 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007efe62c",
+      "original_size": 12,
+      "original_sha256": "d81a6809f44fa6dc4b5926986d74ff6c7aeec7cd278ab31bae93d2b5b4d2a2da",
+      "native_symbol": "_cpu_number",
+      "evidence": "22G100 D74AP. 34 corresponding references in 7 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d54fc",
+      "original_size": 32,
+      "original_sha256": "54bec542aa77910375fd80ae79707bf09b2fe51f33fb3f37d83016b0f45eeef3",
+      "native_symbol": "_vnode_specrdev",
+      "evidence": "22G100 D74AP. 23 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f5fcc0",
+      "original_size": 16,
+      "original_sha256": "6fec54eeb09e5faf8eb7ea9dc5da4cc4cc6a2262bfec1b380a0675ca6b192899",
+      "native_symbol": "_thread_tid",
+      "evidence": "22G100 D74AP. 19 corresponding references in 5 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f7ffd8",
+      "original_size": 80,
+      "original_sha256": "ca71c500b7b7226c5a625571ba65a41de38b4bdd1bc9e44972ace20a7303edd8",
+      "native_symbol": "_zfree",
+      "evidence": "22G100 D74AP. 14 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007efe4c8",
+      "original_size": 140,
+      "original_sha256": "867599a5cacc08717fd27ca3b8ff04c658161ee05f48a3779f39d01bf7b78731",
+      "native_symbol": "_clock_interval_to_deadline",
+      "evidence": "22G100 D74AP. 71 corresponding references in 11 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007efe5d8",
+      "original_size": 60,
+      "original_sha256": "40ec4673fbeb7daa3daa376432ee7e7910689ad32c49b89b152b33558b23c950",
+      "native_symbol": "_clock_absolutetime_interval_to_deadline",
+      "evidence": "22G100 D74AP. 4 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007efe638",
+      "original_size": 52,
+      "original_sha256": "a7260ef930aca7c068dcced2c4276411ab196be6252153a22e90c712db9c081e",
+      "native_symbol": "_clock_get_uptime",
+      "evidence": "22G100 D74AP. 81 corresponding references in 8 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8a38",
+      "original_size": 240,
+      "original_sha256": "6ec232f4114bf5056d4e63abea39a32bd70d5d9d680f9acbbd0e218c7e5e5909",
+      "native_symbol": "_code_signing_configuration",
+      "evidence": "22G100 D74AP. 4 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f80bd4",
+      "original_size": 124,
+      "original_sha256": "21cb8cff558275fc85f22e92e13cd43176c91980b01977d971a9d507648c9fc7",
+      "native_symbol": "_zone_require_ro",
+      "evidence": "22G100 D74AP. 6 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8bf4",
+      "original_size": 80,
+      "original_sha256": "fec7844b12fac120f699b22997986cd2f556fc33de414fe4c2d43fd939bb2d51",
+      "native_symbol": "_enable_developer_mode",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8c44",
+      "original_size": 80,
+      "original_sha256": "769ce42386a94f509d48ed1577ad9c932d1b23a3bd95ccf7500b318dfcd25c20",
+      "native_symbol": "_disable_developer_mode",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f42150",
+      "original_size": 44,
+      "original_sha256": "76b7e46210da0f9ea7e031e650098692208261a05a4157540e325fcbfa13650d",
+      "native_symbol": "_smr_hash_init_empty",
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f418b8",
+      "original_size": 80,
+      "original_sha256": "3dd5951a2ede45da165a97a160e54227fe48c168e70f60ff6ff37f6e605548e5",
+      "native_symbol": "_smr_leave",
+      "evidence": "22G100 D74AP. 5 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d5f80",
+      "original_size": 204,
+      "original_sha256": "13521f2f6dfb1c81fdcb14f1daca9d69aa8d3facb5c8d17e72d7e855976afdfa",
+      "native_symbol": "_vnode_setmountedon",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d604c",
+      "original_size": 204,
+      "original_sha256": "595de545820be977221bfa3a0a737fe7e0e53bacd686e4901f0aa6a9056bfd4f",
+      "native_symbol": "_vnode_clearmountedon",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d3560",
+      "original_size": 32,
+      "original_sha256": "14497bded76776602cdfc665192b290b9fb304daefd4b99fc28299f00791deb0",
+      "native_symbol": "_vfs_typenum",
+      "evidence": "22G100 D74AP. 8 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008091088",
+      "original_size": 120,
+      "original_sha256": "7da45cf26c966a8332a64fd985c76ba2d44a6312aea0608b11197a3d94954083",
+      "native_symbol": "_cluster_max_io_size",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d1578",
+      "original_size": 76,
+      "original_sha256": "b2413fc4022d1618c232598d4ba50b4ef0db28f8a657316fddc42a8940fee437",
+      "native_symbol": "_vnode_setasnamedstream",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083767f4",
+      "original_size": 144,
+      "original_sha256": "6e8e1ab74dafe1b4751d6c1127cb436c3fc5a1e4100afa75177aae45b65d3b59",
+      "native_symbol": "_csblob_os_entitlements_copy",
+      "evidence": "22G100 D74AP. 4 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00807c1b0",
+      "original_size": 56,
+      "original_sha256": "d89cde705609f351b93bb89af3746b8603f44c4aeab72cd0f608b5dd92c8c53b",
+      "native_symbol": "_memchr",
+      "evidence": "22G100 D74AP. 4 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f184d8",
+      "original_size": 80,
+      "original_sha256": "0dc58fbd2a3046de248c6bb3801cb56e3badddd744c0aedb05b8c2e87526fd83",
+      "native_symbol": "_kern_os_zfree",
+      "evidence": "22G100 D74AP. 4 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080eb024",
+      "original_size": 84,
+      "original_sha256": "9ecaa706f0fa51424b030f6c3d62b338567b201a405ebe2a4ca5b35318e90159",
+      "native_symbol": "_decmpfs_cnode_free",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083af888",
+      "original_size": 80,
+      "original_sha256": "13b35de9452eb8d54a24b9f02d26e1f005125af53547bc48dc0e3d2c665f64d0",
+      "native_symbol": "_proc_getexecutablevnode",
+      "evidence": "22G100 D74AP. 8 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083af8d8",
+      "original_size": 80,
+      "original_sha256": "7cbc4d1b3b97eeaf265b51232ec1a38c85dc1ae85a5156f568375cc7b3e5eb69",
+      "native_symbol": "_proc_getexecutablevnode_noblock",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083cc810",
+      "original_size": 128,
+      "original_sha256": "6a60420abb167cd0490c14ac86d48fd70d4112284df11dde1489d7b4921c0078",
+      "native_symbol": "_sysctl_handle_opaque",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083b51d0",
+      "original_size": 12,
+      "original_sha256": "6093fdd3d959ebd2e704ba0b530470ceee27b3b2f81d673ccc8cdddeed17b8da",
+      "native_symbol": "_proc_pgrpid",
+      "evidence": "22G100 D74AP. 5 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008409f74",
+      "original_size": 8,
+      "original_sha256": "63b95b93de77ac82fec31344bb0dc72a63c89e0623518a0470c3902f29e6b218",
+      "native_symbol": "_ubc_upl_range_needed",
+      "evidence": "22G100 D74AP. 7 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e9460",
+      "original_size": 8,
+      "original_sha256": "ddc868264a321e8bfdfdded1b25065c5e30d891e760d746bf466846cde374c47",
+      "native_symbol": "_set_compilation_service_cdhash",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e9468",
+      "original_size": 8,
+      "original_sha256": "c7ddd1885d2cdaef7ca7903a3e149cab26aaee3fc9e8a9b21fb9839291333791",
+      "native_symbol": "_match_compilation_service_cdhash",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00807c0a8",
+      "original_size": 56,
+      "original_sha256": "260a0b6e41bfadb45864c242caa7bf930e18d80070a705bc0e17cdcf4652fee7",
+      "native_symbol": "_crc32",
+      "evidence": "22G100 D74AP. 6 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00807c0e0",
+      "original_size": 124,
+      "original_sha256": "604c54a0df0d7d10f31a0445f393948e5aecfbeaeccb651e8a3d254c3a8a7a7f",
+      "native_symbol": "_random",
+      "evidence": "22G100 D74AP. 9 corresponding references in 3 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00807c15c",
+      "original_size": 84,
+      "original_sha256": "cb1b402d1678c1e4c949753cccf6374d30b91d1d628589968af180845c3f0ddc",
+      "native_symbol": "_strsep",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d3530",
+      "original_size": 48,
+      "original_sha256": "fafcb132c16e2a47668937cbc0b882e8627cb47c26d222ef7963a6564954e735",
+      "native_symbol": "_vfs_name",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008376884",
+      "original_size": 44,
+      "original_sha256": "aa687a232110c37fa4a8981de12172ed6cf18efd5b5d92142f579a3835c455f7",
+      "native_symbol": "_csblob_os_entitlements_get",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00858863c",
+      "original_size": 204,
+      "original_sha256": "233685e71edb2738bd2a0b812d4d3c34bab954dd39ab9da1aca921636f4c55e6",
+      "native_symbol": "__ZN9IOService15publishResourceEPK8OSSymbolP8OSObject",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805cd3c",
+      "original_size": 56,
+      "original_sha256": "f8175b287e73b94e8f68a0543c739a0b0e7dde46a0e18936340c4a9509cebc9c",
+      "native_symbol": "_ml_stack_remaining",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080a5fd4",
+      "original_size": 92,
+      "original_sha256": "4a3f3cc6e4484e0e4ae93704c4f517d69d3c3ec6f1ecd714ec3ea67dc9fd4382",
+      "native_symbol": "_vnode_hasdirtyblks",
+      "evidence": "22G100 D74AP. 4 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d4288",
+      "original_size": 92,
+      "original_sha256": "b24d34f6824ee0da325fe5ee3a70e7e68cfc5a5b2796e33c1625f6961c70f962",
+      "native_symbol": "_vfs_vnodecovered",
+      "evidence": "22G100 D74AP. 3 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d6130",
+      "original_size": 44,
+      "original_sha256": "85f796e76b0f137af0edb791a065dbf399773681398d639be589ef1c3e7204a3",
+      "native_symbol": "_vnode_parent",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080d5400",
+      "original_size": 60,
+      "original_sha256": "42e793ff00a6ecdfba4620612f508b9b91f5c2b5c7bc66ca2e423a871b9de6d6",
+      "native_symbol": "_vnode_isonexternalstorage",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0084090d4",
+      "original_size": 64,
+      "original_sha256": "03f40e32ee8bae493027c0a8c1793676c6bbb761a0dd11be28f0069313b569bb",
+      "native_symbol": "_ubc_getsize",
+      "evidence": "22G100 D74AP. 13 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008409f7c",
+      "original_size": 84,
+      "original_sha256": "454b0f7c7a4f988a0ddc6453c4e598f807e987834aa582226ae82c82df2ce5dc",
+      "native_symbol": "_ubc_is_mapped",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008409fd0",
+      "original_size": 76,
+      "original_sha256": "07c0533f1168df79720bbfd8822fa271d933ef9db5a0a37b455e530e8c675743",
+      "native_symbol": "_ubc_is_mapped_writable",
+      "evidence": "22G100 D74AP. 8 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00840a01c",
+      "original_size": 76,
+      "original_sha256": "4a685be5d86515858b43e853d173448f4de1f7ace2fdd1e181904d76fbfbea1b",
+      "native_symbol": "_ubc_was_mapped_writable",
+      "evidence": "22G100 D74AP. 4 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f843ac",
+      "original_size": 44,
+      "original_sha256": "847cc0a5a040b3bdf7382a8f9e7481e846a1b04f890f7e71bd7720834cf94d12",
+      "native_symbol": "_get_task_map",
+      "evidence": "22G100 D74AP. 8 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e838c",
+      "original_size": 168,
+      "original_sha256": "4b02dfb2e03eb4927ec330bec239790c9c951cd387608abd585ee1864093dfda",
+      "native_symbol": "_query_trust_cache",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8434",
+      "original_size": 124,
+      "original_sha256": "300e272b90fb99fbf167f1367404e179898d7dc2b0b20e050906ff4c1e6a3e79",
+      "native_symbol": "_query_trust_cache_for_rem",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e7b00",
+      "original_size": 128,
+      "original_sha256": "9818a663a1fbfa092f46fd808d14512ae77a00ec715609d385ec83c26c4563bb",
+      "native_symbol": "_check_trust_cache_runtime_for_uuid",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083772d8",
+      "original_size": 92,
+      "original_sha256": "2853cab5b3d2daeed3f601d1a02fe6f784cd5057bbe02e8b8a4f6a893203176d",
+      "native_symbol": "_csfg_get_csblob",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083771b0",
+      "original_size": 296,
+      "original_sha256": "b9bdfed021dfc03b8f81c4bedb33e515b8a3b25d8f36952d368c22f63c0efc30",
+      "native_symbol": "_csfg_get_teamid",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083766a8",
+      "original_size": 48,
+      "original_sha256": "702961c441fb73c981734b45af92c125c4d8fe9bc0b6dd95cf3d19e41ff36e1f",
+      "native_symbol": "_csblob_get_trust_level",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00837aa24",
+      "original_size": 76,
+      "original_sha256": "881f7fb4677041fe6f2beff2ce0b1eff1c82764983c92b9a39d7e5fe979891a5",
+      "native_symbol": "_fg_get_vnode",
+      "evidence": "22G100 D74AP. 6 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083b599c",
+      "original_size": 248,
+      "original_sha256": "7600e581644d5f0f8955f04b9dcbbb0b4c1b07444aa280f3f9d18d36412c0345",
+      "native_symbol": "_proc_get_syscall_filter_mask",
+      "evidence": "22G100 D74AP. 4 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007fc37bc",
+      "original_size": 140,
+      "original_sha256": "9132303a2e47b567451ac60891a4141d4b28ede18c3ca312bcb9bfd0c994ac8e",
+      "native_symbol": "_vm_kernel_addrhide",
+      "evidence": "22G100 D74AP. 32 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. One differing immediate at word 7 with matching adjacent function(s) [True, False]."
+    },
+    {
+      "original": "0xfffffff008443b38",
+      "original_size": 304,
+      "original_sha256": "0af894a943eb0d2f160b6bc0e7c3e9a5979bf8787db90de660b9386e03c184d6",
+      "native_symbol": "_sock_getsockname",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00857e048",
+      "original_size": 704,
+      "original_sha256": "073e7df4bbe01a1b46699ed8a266b1bd57d039d6b619200a6c52a0f9a0d946bd",
+      "native_symbol": "__ZN9IOService12updateReportEP19IOReportChannelListjPvS2_",
+      "evidence": "22G100 D74AP. 159 corresponding references in 24 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008561b6c",
+      "original_size": 316,
+      "original_sha256": "b49852848f0ddcea1914b14e879e3c0aa36c4d4657620f01f1c3878b31666fc0",
+      "native_symbol": "__ZNK15IORegistryEntry7getNameEPK15IORegistryPlane",
+      "evidence": "22G100 D74AP. 174 corresponding references in 24 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f05e24",
+      "original_size": 104,
+      "original_sha256": "c22270cca2fb96ca4f821b7735e9e15581399e58d9792d611c882ded38fde28b",
+      "native_symbol": "_kdp_register_callout",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff007f3ccb4",
+      "original_size": 784,
+      "original_sha256": "26880a1d36ca5130072d4c86b2e911bc90fa4812e768a4266020ff677c4e7f08",
+      "native_symbol": "_sched_disable_acc_rail",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00804de60",
+      "original_size": 56,
+      "original_sha256": "e307924d7842157c1a9d1cd13db0e6775d93173c8ded52d2eb6e108938c487a0",
+      "native_symbol": "_pmap_claim_reserved_ppl_page",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00804de98",
+      "original_size": 56,
+      "original_sha256": "5d7149212fe643e66a3a7436abc5eecf0a92ae9b146d28726a76c0c112cc49e4",
+      "native_symbol": "_pmap_free_reserved_ppl_page",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080550c8",
+      "original_size": 324,
+      "original_sha256": "180de72749f47b72caab81b3b14935a70560130fd81073c6b6266c06b1e22960",
+      "native_symbol": "_ml_arm_sleep",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. One differing immediate at word 53 with matching adjacent function(s) [True, False]."
+    },
+    {
+      "original": "0xfffffff008056184",
+      "original_size": 16,
+      "original_sha256": "7c341c9d00242a9c8bf592105f8909da4b1975f277da503dd06ce70e8210175a",
+      "native_symbol": "_ml_get_wake_timebase",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805d164",
+      "original_size": 60,
+      "original_sha256": "b2abba24172aa23b5c8b4a6573d9aa3f23a7a0a65a3328d891d0ff84d882bac8",
+      "native_symbol": "_ml_cpu_signal",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805e778",
+      "original_size": 20,
+      "original_sha256": "d29cfe459ca781762af49d129e90a77fd7411c42c796cc39bfb4e77ea005e85d",
+      "native_symbol": "_ml_get_cpu_count",
+      "evidence": "22G100 D74AP. 5 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805e78c",
+      "original_size": 24,
+      "original_sha256": "8d830a4a52fac4ccbfe2ebc50db48eae0cc54e205b0a0b0da836e1de37f1a440",
+      "native_symbol": "_ml_get_boot_cpu_number",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805e7a4",
+      "original_size": 72,
+      "original_sha256": "72327e43231ea1a0ba5563290a2f55c7a08d02ca6b24d96372d83c9002bbe7d5",
+      "native_symbol": "_ml_get_cpu_number",
+      "evidence": "22G100 D74AP. 4 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805e7ec",
+      "original_size": 100,
+      "original_sha256": "8052883201680d6f84b30264b3c875cc388f6ac63d56bb01816f006651f54d76",
+      "native_symbol": "_ml_get_cluster_number",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805e850",
+      "original_size": 72,
+      "original_sha256": "4148d925c012778f9342998428e4d996aaffee6a7c35da674e63626bb0c03478",
+      "native_symbol": "_ml_get_cpu_number_local",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805e898",
+      "original_size": 104,
+      "original_sha256": "f0c113b8a4da07c082b39b94f70f7d91f2af6efc498b597b64d4e0d08212bc49",
+      "native_symbol": "_ml_get_cluster_number_local",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00805e900",
+      "original_size": 20,
+      "original_sha256": "0283f2782744903de724f29a22d439333e96cfe414ef008be122752e67891c28",
+      "native_symbol": "_ml_get_max_cpu_number",
+      "evidence": "22G100 D74AP. 4 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080dff58",
+      "original_size": 452,
+      "original_sha256": "4b5d33b05f2b0103dbf487601eb5ed67ba295d401ac8c469b584151aa3819b6d",
+      "native_symbol": "_fifo_select",
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0080e011c",
+      "original_size": 480,
+      "original_sha256": "3e98caad1245e5c05533e2ce770d4a1c9217a602f0302253ba6a4d993ba525d9",
+      "native_symbol": "_fifo_ioctl",
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8cb0",
+      "original_size": 64,
+      "original_sha256": "a24fb92931cd1c2cdb32b724b162264c9f2313f06257220770b6567a01ca6eaa",
+      "native_symbol": "_restricted_execution_mode_enable",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8cf0",
+      "original_size": 44,
+      "original_sha256": "440f7759490a8de2f2d10e74dee7803ee012d43854a01aa87c187830963fb67e",
+      "native_symbol": "_restricted_execution_mode_state",
+      "evidence": "22G100 D74AP. 14 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8d1c",
+      "original_size": 72,
+      "original_sha256": "3773169c4d50fa805a55e72d9e674b6c3fa5c4be142298ddd5cb665c754f9df1",
+      "native_symbol": "_update_csm_device_state",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8d64",
+      "original_size": 100,
+      "original_sha256": "401127f8a7fe64830878c58068892c60f62473beeef638d12755696afc5bfd7a",
+      "native_symbol": "_complete_security_boot_mode",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e8dc8",
+      "original_size": 8,
+      "original_sha256": "224d4df0836ae187285a713f6eab38d506f106d5205135a58ab1548d5684fce9",
+      "native_symbol": "_garbage_collect_provisioning_profiles",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e9470",
+      "original_size": 76,
+      "original_sha256": "46735b6a369a3503573b6b8b89f8c9a70823d81710679a35e41b86022fe00c2c",
+      "native_symbol": "_set_local_signing_public_key",
+      "evidence": "22G100 D74AP. 5 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e94bc",
+      "original_size": 84,
+      "original_sha256": "d17741967cb0de51349e9ba09bc95cf2034e2fc41cdcabfcc0ad78ecca93771f",
+      "native_symbol": "_get_local_signing_public_key",
+      "evidence": "22G100 D74AP. 4 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e9510",
+      "original_size": 76,
+      "original_sha256": "118503c57bf01b6fb54929de5f38ac3beee19813b999206b525c86fbf7a082e4",
+      "native_symbol": "_unrestrict_local_signing_cdhash",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e955c",
+      "original_size": 256,
+      "original_sha256": "4a6121652b9bd7944df8ef02cc0dd0bffd1eed436cea16ed80d4282d4e00309f",
+      "native_symbol": "_csm_resolve_os_entitlements_from_proc",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0083e9ac0",
+      "original_size": 16,
+      "original_sha256": "f53684b3842e4c56cd10b48bfbc7e5aee6270d6adacfbc0eb4f3e4315389301a",
+      "native_symbol": "_kernel_image4_get_monitor_exports",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008408574",
+      "original_size": 156,
+      "original_sha256": "d5a913ee78934700227d2b6671713f466be10a98014684708eb63e0ef8bff9a1",
+      "native_symbol": "_csblob_register_profile",
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0084e691c",
+      "original_size": 84,
+      "original_sha256": "e3624b4da0addc617f2a3e84e587dd23c0cc4e9c7bbf791e23912353e8cb9542",
+      "native_symbol": "_OSTestAndSet",
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0084e6970",
+      "original_size": 88,
+      "original_sha256": "b2fe90ac243df688d0bda2ad2c745c45c3415de159be1b0e2dac4d3426fb8406",
+      "native_symbol": "_OSTestAndClear",
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008613040",
+      "original_size": 732,
+      "original_sha256": "1ee6f7a4fae8207bb6812c92dfb2dbba974f7fae78ffb7de0ff0d0fd4ee27b53",
+      "native_symbol": "__ZN10IOReporter16updateAllReportsEP5OSSetP19IOReportChannelListjPvS4_",
+      "evidence": "22G100 D74AP. 15 corresponding references in 7 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff00861331c",
+      "original_size": 312,
+      "original_sha256": "f13dec220ce449b388bdde24f8abecb375e7d90d7c001b83e24b78212fffc989",
+      "native_symbol": "__ZN10IOReporter12updateReportEP19IOReportChannelListjPvS2_",
+      "evidence": "22G100 D74AP. 3 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff008056174",
+      "original_size": 16,
+      "original_sha256": "fb9d2c44c9302f913a212c0bcfe0ac881241b255660c12bdd8c735e6e9e971a1",
+      "native_symbol": "_cpu_number",
+      "evidence": "22G100 D74AP. 8 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    },
+    {
+      "original": "0xfffffff0086719a0",
+      "original_size": 404,
+      "original_sha256": "d1415871e0bffa275d14b7888073583408ed4a566e79c589165035a29d762e50",
+      "native_symbol": "_kprintf",
+      "evidence": "22G100 D74AP. 409 corresponding references in 10 retained bundles, matching section and site layout with nuwa D64AP. Full function instruction shape agrees after relocation normalization."
+    }
+  ],
+  "data": [
+    {
+      "original": "0xfffffff007042200",
+      "native_symbol": "_PE_arm_debug_panic_hook",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a5cc700",
+      "native_symbol": "_vfs_smr",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 2 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a5cd130",
+      "native_symbol": "_vnop_getnamedstream_desc",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a5cd170",
+      "native_symbol": "_vnop_makenamedstream_desc",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a5cd1b0",
+      "native_symbol": "_vnop_removenamedstream_desc",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a5eb680",
+      "native_symbol": "_kext_assertions_enable",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a640cf8",
+      "native_symbol": "_gIOParentMatchKey",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 2 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a642c30",
+      "native_symbol": "_gIOAllCPUInitializedKey",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 2 corresponding references in 2 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    },
+    {
+      "original": "0xfffffff00a642f00",
+      "native_symbol": "_gPEClockFrequencyInfo",
+      "addend": 0,
+      "evidence": "22G100 D74AP. 1 corresponding references in 1 retained bundles, matching section and site layout with nuwa D64AP. Initial data matches."
+    }
+  ],
+  "sites": [
+    {
+      "site": "0xfffffff007c2b088",
+      "native_symbol": "_unixnu_kernel_stack_shift",
+      "evidence": "22G100 D74AP. Same module, GOT layout, slot, pointer type and referenced stack shift as nuwa."
+    }
+  ]
+}

@@ -91,4 +91,13 @@ plr-rt-writecomb-dataprotect.patch
 plr-a829-map-cache.patch
 plr-host-clock.patch
 plr-app-crashes.patch
+plr-backboardd-fault.patch
+plr-sb-trap.patch
+plr-ui-lag.patch
+plr-ui-ipc.patch
+plr-ui-wait.patch
+plr-dhcp-parent.patch
+plr-backboard-abort.patch
+plr-session-language.patch
+plr-console-long.patch
 plr-gpu-addon.patch

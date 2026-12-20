@@ -1,6 +1,6 @@
 """Full, protocol-driven D74 DarwinBoot. Uses the existing verified media overlay."""
 from cable import D,W,F,put,replace,cut,src
-import subprocess
+import os,subprocess
 s=subprocess.check_output(['patch','--batch','--fuzz=0','-s','-o','-','-i',
     str(W.parent/'port-full74/device/patches/plr-darwin-audio.patch'),
     str(W/'fw-d74/out/DarwinBoot-PLR.c')],text=True)
@@ -79,12 +79,85 @@ s=replace(s,'  Epoch = Link->nonce;', '''  _Static_assert(__builtin_offsetof(DAR
   Epoch = Link->nonce;''')
 assert s.count(', Video[0], Video[2] * Video[4]);')==2
 s=s.replace(', Video[0], Video[2] * Video[4]);',', Stamp, Stamp ? 5088ULL*2800 : 0);')
+# R63 audio records do not share boot-args space with the volume or MPSS
+# receipts. The parser locates an optional 64-byte slot on /chosen.
+anchor='VOID EFIAPI DarwinFlush (UINT64 Memory, UINT64 Size);'
+s=replace(s,anchor,anchor+'\n#include "PlrAudioFirmware.h"')
+anchor='  UINTN  AudioHeapCandidate = MAX_UINTN;'
+s=replace(s,anchor,anchor+'''
+#ifdef PLR_AUDIO_PROPERTY
+  UINTN  AudioRecord = MAX_UINTN;
+#endif''')
+anchor='    // The table the loader fills with the ranges of the window XNU must not use'
+s=replace(s,anchor,'''#ifdef PLR_AUDIO_PROPERTY
+    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), PLR_AUDIO_PROPERTY) == 0) {
+      AudioRecord = AudioRecord == MAX_UINTN && Length == sizeof(PlrAudioLease) &&
+                    IsZeroBuffer(Data + *Offset, Length) ? *Offset : 0;
+    }
+#endif
+'''+anchor)
+anchor='  if (AudioHeapCandidate != MAX_UINTN) {'
+s=replace(s,anchor,'''#ifdef PLR_AUDIO_PROPERTY
+  if (AudioRecord != MAX_UINTN)
+    PlrAudioOffset = Path == 1 && PlrAudioOffset == MAX_UINTN ? AudioRecord : 0;
+#endif
+'''+anchor)
+anchor='  EFI_PHYSICAL_ADDRESS            AudioHeapAddress = 0;'
+s=replace(s,anchor,anchor+'\n  EFI_PHYSICAL_ADDRESS            AudioDmaAddress = 0;')
+anchor='  if (!AdtNode (Tree, TreeSize,'
+s=replace(s,anchor,'  PlrAudioOffset = MAX_UINTN;\n'+anchor)
+anchor='  Image = NULL; // borrowed from the read-only volume'
+s=replace(s,anchor,'  AudioDmaAddress = PlrAudioReserveDma(AudioHeapAddress);\n'+anchor)
+anchor='  if (AudioHeapAddress != 0) {'
+s=replace(s,anchor,'''  if (AudioDmaAddress != 0)
+    gBS->FreePages(AudioDmaAddress, EFI_SIZE_TO_PAGES(PlrAudioPoolBytes));
+'''+anchor)
+# Compute the raw view before any rewrites for this specific key, even on
+# EFI_INVALID_PARAMETER retries. Only a successful EBS publishes the record.
+anchor='    // No boot service runs between this map and ExitBootServices, so the records and the tables describe the'
+s=replace(s,anchor,'''    PlrAudioLease audioLease = {PLR_AUDIO_TAG,Epoch,Key,AudioHeapAddress,AudioDmaAddress,
+                                 PlrAudioPdBytes,PlrAudioPoolBytes,0,0,0,0};
+    audioLease.rawCount=plrAudioCoverage(&audioLease,Map,MapSize,Stride,Version);
+'''+anchor)
+anchor='    CopyMem(life,&Reservation->life,sizeof(*life));'
+s=replace(s,anchor,'''    PlrAudioSeal(&audioLease,&Reservation->life,Address,WindowSize,Map,MapSize,Stride,Version);
+'''+anchor)
+anchor='      life->leaseCrc=PlrLifeCrc(life);'
+s=replace(s,anchor,anchor+'''
+      if (PlrAudioOffset && PlrAudioOffset!=MAX_UINTN)
+        CopyMem((VOID *)(UINTN)(TreeAddress+PlrAudioOffset),&audioLease,sizeof(audioLease));''')
+if os.environ.get('PLR_LOCAL_DIAG')=='1':
+    # Use the same key that actually reaches ExitBootServices. No new page,
+    # firmware call or MMIO access. The existing receipt/lifetime stay intact.
+    s=replace(s,'#include "PlrSession.h"','''#include "PlrSession.h"
+#include "PlrRadioMap.h"
+_Static_assert(PLR_LIFE_AT+sizeof(PlrLifetime)==PLR_RMAP_AT &&
+               PLR_RMAP_AT+sizeof(PlrRadioMap)<=PLR_RECEIPT_OFFSET,
+               "map observation overlaps another boot record");
+_Static_assert(sizeof(EFI_MEMORY_DESCRIPTOR)==40 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,Type)==0 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,PhysicalStart)==8 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,NumberOfPages)==24 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,Attribute)==32 &&
+               EFI_MEMORY_DESCRIPTOR_VERSION==1 && EfiReservedMemoryType==0 &&
+               EFI_MEMORY_RUNTIME==(1ULL<<63) && EFI_MEMORY_WB==8 &&
+               EFI_MEMORY_UC==1 && EFI_MEMORY_WC==2, "map observation ABI");''')
+    anchor='    // No boot service runs between this map and ExitBootServices, so the records and the tables describe the'
+    s=replace(s,anchor,'''    PlrRadioMap radioMap;
+    plrRadioStart(&radioMap);
+    plrRadioScan(&radioMap,0,Map,MapSize,Stride,Version);
+'''+anchor)
+    anchor='    CopyMem(life,&Reservation->life,sizeof(*life));'
+    s=replace(s,anchor,'''    plrRadioScan(&radioMap,1,Map,MapSize,Stride,Version);
+    radioMap.crc=plrRadioCrc(&radioMap,Epoch,Key);
+    CopyMem((UINT8 *)Args+PLR_RMAP_AT,&radioMap,sizeof(radioMap));
+'''+anchor)
 put(F/'DarwinBoot-PLR.c',s)
 s=src('fw-link74/config.py').replace('work/fw-link74/out','work/full74/link/out')
 put(D/'link/config.py',s)
 s=src('fw-link74/build.sh').replace('cd "$(dirname "$0")/../.."','cd "$(dirname "$0")/../../.."').replace('d=work/fw-link74','d=work/full74/link').replace('fw=work/fw-d74/out','fw=work/full74/fw/obj')
 s=s[:s.index('"$py" "$d/audit.py"')]
-s=s.replace('  if [[ "$f" == *.S ]]; then','  if [[ "$obj" -nt "$f" && "$obj" -nt "$d/config.py" && "$obj" -nt "$d/build.sh" ]]; then :\n  elif [[ "$f" == *.S ]]; then')
+s=replace(s,'  common=(-I"$md/Include"', '  common=(-MMD -MF "$obj.d" -I"$md/Include"')
 s=s.replace('PlrMedia,PlrCable,Digest','PlrMedia,Digest')
 # No preferred physical base. DXE chooses free pages for this relocatable PE.
 s=replace(s,'/nodefaultlib /timestamp:0','/nodefaultlib /base:0 /timestamp:0')

@@ -99,29 +99,47 @@ extern "C" void plr_gpu_start(void) {
 
 // Called with the same exclusive lease as the CPU renderer. The GPU sees a
 // private output, never the panel. A lost context keeps its BOs through reset.
-bool plr_gpu_scale(IOMemoryDescriptor *owner,Surface dst,Surface src) {
-    if(__atomic_load_n(&stage,__ATOMIC_ACQUIRE)!=Ready || !owner ||
+bool plr_gpu_scale(IOMemoryDescriptor *owner,Surface dst,Surface src,plrdisplay::PresentTiming &timing) {
+    using plrdisplay::PresentPath;
+    timing.path=PresentPath::NotReady;
+    if(__atomic_load_n(&stage,__ATOMIC_ACQUIRE)!=Ready)return false;
+    timing.path=PresentPath::BadSurface;
+    if(!owner ||
         !plrdisplay::valid(src,srcW,srcH) || !plrdisplay::layoutFor(dst.width,dst.height) ||
         !plrdisplay::valid(dst,dst.width,dst.height))return false;
     uint64_t handle=0;
     Input input=Input::Staged;
     const uint64_t begin=mach_absolute_time();
-    if(!importSource(owner,src,handle,input))return false;
+    const bool imported=importSource(owner,src,handle,input);
     const unsigned stride=input==Input::Staged ? srcPitch : unsigned(src.stride);
     const uint64_t mapped=mach_absolute_time();
+    timing.import=mapped-begin;
+    if(!imported) {
+        timing.path=PresentPath::Import;
+        return false;
+    }
     Packet packet{};
     bool lost=false;
     IOReturn rc=kIOReturnBadArgument;
+    timing.path=PresentPath::Packet;
     if(packet.build(dst.width,dst.height,stride,input)) {
         const Ace6tA829Ib ib{cmd,packet.used*4};
         memcpy(commandBytes,packet.word,ib.bytes);
         __asm__ volatile("dsb sy" ::: "memory");
+        const uint64_t built=mach_absolute_time();
+        timing.build=built-mapped;
+        timing.path=PresentPath::Submit;
+        // The synchronous runtime owns syncTables, the queue and fence wait.
+        // Its global cost record mixes clients and cannot time this frame.
         rc=ace6t_a829_runtime_submit(&buffers,&ib,1,&lost);
     }
     const uint64_t complete=mach_absolute_time();
+    if(timing.path==PresentPath::Packet)timing.build=complete-mapped;
+    else timing.submit=complete-mapped-timing.build;
     if(!lost && input!=Input::Staged) {
         buffers.unmap(handle);
         buffers.release(handle);
+        timing.release=mach_absolute_time()-complete;
     }
     if(lost || rc) {
         __atomic_store_n(&stage,Failed,__ATOMIC_RELEASE);
@@ -135,14 +153,25 @@ bool plr_gpu_scale(IOMemoryDescriptor *owner,Surface dst,Surface src) {
     // Verify each input mode once on first use instead of re-reading 81x9
     // pixels on every frame (saves ~1.66 ms/frame and avoids false permanent
     // downgrades to CPU memcpy on dynamic content).
-    if(!(seen&bit) && !plrdisplay::checkScaled(scaled,src)) {
-        if(input==Input::ImageBuffer)allowImage=false;
-        else __atomic_store_n(&stage,Failed,__ATOMIC_RELEASE);
-        IOLog("PLR A829 fallback pixel mismatch input=%u row=%u\n",unsigned(input),unsigned(src.stride));
-        return false;
+    if(!(seen&bit)) {
+        timing.checked=true;
+        const uint64_t checkStart=mach_absolute_time();
+        const bool matches=plrdisplay::checkScaled(scaled,src);
+        timing.check=mach_absolute_time()-checkStart;
+        if(!matches) {
+            timing.path=PresentPath::Mismatch;
+            if(input==Input::ImageBuffer)allowImage=false;
+            else __atomic_store_n(&stage,Failed,__ATOMIC_RELEASE);
+            IOLog("PLR A829 fallback pixel mismatch input=%u row=%u\n",unsigned(input),unsigned(src.stride));
+            return false;
+        }
     }
+    timing.path=input==Input::Staged ? PresentPath::Staged :
+                input==Input::ImageBuffer ? PresentPath::Image : PresentPath::Texture;
     const uint64_t copyStart=mach_absolute_time();
-    plrdisplay::copyScaled(dst,scaled);
+    timing.burst=plrdisplay::copyScaled(dst,scaled,timing.combine);
+    timing.storeEnd=mach_absolute_time();
+    timing.store=timing.storeEnd-copyStart;
     ++done;
     if(!(seen&bit) || done==16 || done==64 || done==512) {
         uint64_t prep=0,submit=0,verify=0,store=0;

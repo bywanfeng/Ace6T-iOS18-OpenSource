@@ -1,0 +1,60 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 879f471..2cef748 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8027,6 +8027,25 @@ plr_write_ram_pref(proc_t p, dev_t expected, const char *path,
+ 	return err ? err : close_err;
+ }
+ 
++/* The disposable 22G100 zh_CN template bypasses the language picker.
++ * AFPreferences otherwise rebuilds the supported-language list on the
++ * Settings main thread for every dictation-key layout query. Seed only a
++ * new language domain paired with our just-installed mobile template.
++ * Do not set any Siri, dictation, consent, keyboard or account state. */
++static int
++plr_seed_session_language(proc_t p, dev_t expected)
++{
++	static const char path[] = "/private/var/mobile/Library/Preferences/com.apple.assistant.backedup.plist";
++	static const char language[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
++	    "<key>Session Language</key><string>zh-CN</string></dict></plist>\n";
++	if (!p || proc_getpid(p) != 1 || expected == NODEV ||
++	    kauth_cred_getuid(vfs_context_ucred(vfs_context_current())) != 0) {
++		return EACCES;
++	}
++	return plr_write_ram_pref(p, expected, path, language, (int)sizeof(language) - 1, 501, 501, false);
++}
++
+ static int
+ plr_seed_skip_setup(proc_t p, dev_t expected, unsigned int *wrote_out)
+ {
+@@ -8096,16 +8115,29 @@ plr_seed_skip_setup(proc_t p, dev_t expected, unsigned int *wrote_out)
+ 	};
+ 	int err = 0;
+ 	unsigned int wrote = 0;
++	bool installed_mobile_zh = false;
+ 	for (unsigned i = 0; i < sizeof(prefs) / sizeof(prefs[0]); ++i) {
+ 		int rc = plr_write_ram_pref(p, expected, prefs[i].path, prefs[i].xml,
+ 		    prefs[i].length, prefs[i].uid, prefs[i].gid, prefs[i].replace_stock_global);
+ 		if (rc == 0) {
+ 			++wrote;
++			if (prefs[i].xml == global_zh_ca && prefs[i].uid == 501 && prefs[i].replace_stock_global) {
++				installed_mobile_zh = true;
++			}
+ 		} else if (rc != EEXIST) {
+ 			err = rc;
+ 			break;
+ 		}
+ 	}
++	if (!err && installed_mobile_zh) {
++		int rc = plr_seed_session_language(p, expected);
++		printf("PLR sessionlang v1 rc=%d\n", rc);
++		if (rc == 0) {
++			++wrote;
++		} else if (rc != EEXIST) {
++			err = rc;
++		}
++	}
+ 	if (wrote_out) {
+ 		*wrote_out = wrote;
+ 	}

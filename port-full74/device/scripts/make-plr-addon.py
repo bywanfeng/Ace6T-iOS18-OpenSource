@@ -116,10 +116,17 @@ def collect_entries(root: Path) -> list[tuple[str, int, bytes]]:
             add_file('fw/adsp/' + segment.name, 0o644, segment)
             loads.append(i)
         assert loads == ([*range(1, 19), *range(20, 47)] if image == 'adsp' else [1]), loads
-    for direction, size in [('rx', 240612), ('tx', 13484)]:
+    # C.11 modules must match the device firmware. Hash the bytes actually queued,
+    # not a preliminary read of the same path.
+    for direction, size, expected in (
+        ('rx', 240612, '32fd5ab0135b1e4f537d532dd4771219859506a7e8c031d387aec0217cc6ec45'),
+        ('tx', 13484, '081d21f6e322df95094d265a1b3267fd7631ae67c80b79448f2a81b79039398c'),
+    ):
         module = cache / 'adsp' / f'libtfadsp_sb5_5_{direction}.so'
-        assert module.stat().st_size == size, module
         add_file('fw/adsp/' + module.name, 0o644, module)
+        data = entries[-1][2]
+        if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f'Unexpected C.11 audio module: {module.name}')
     exporter = root / 'work/board/pinned/UniXNU-ace6t-ios27/board/scripts/export-ace6t-tfa-profile.py'
     with tempfile.TemporaryDirectory() as tmp:
         profile = Path(tmp) / 'plr110-tfa-speaker.bin'
@@ -160,6 +167,8 @@ def collect_entries(root: Path) -> list[tuple[str, int, bytes]]:
             rel = path.relative_to(folder).as_posix()
             add_file(f'{prefix}/{rel}', _mode_for(prefix, rel, path), path)
 
+    from plr_voice_hal import extend
+    extend(root, entries)
     return entries
 
 

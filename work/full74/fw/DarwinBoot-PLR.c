@@ -25,6 +25,18 @@
 #include "PlrBorrow.inc"
 #include "PlrPool.h"
 #include "PlrSession.h"
+#include "PlrRadioMap.h"
+_Static_assert(PLR_LIFE_AT+sizeof(PlrLifetime)==PLR_RMAP_AT &&
+               PLR_RMAP_AT+sizeof(PlrRadioMap)<=PLR_RECEIPT_OFFSET,
+               "map observation overlaps another boot record");
+_Static_assert(sizeof(EFI_MEMORY_DESCRIPTOR)==40 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,Type)==0 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,PhysicalStart)==8 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,NumberOfPages)==24 &&
+               OFFSET_OF(EFI_MEMORY_DESCRIPTOR,Attribute)==32 &&
+               EFI_MEMORY_DESCRIPTOR_VERSION==1 && EfiReservedMemoryType==0 &&
+               EFI_MEMORY_RUNTIME==(1ULL<<63) && EFI_MEMORY_WB==8 &&
+               EFI_MEMORY_UC==1 && EFI_MEMORY_WC==2, "map observation ABI");
 _Static_assert(sizeof(PlrLifetime)+PLR_LIFE_AT<=PLR_RECEIPT_OFFSET,"boot page overlap");
 _Static_assert(sizeof(DARWIN_BOOT_ARGS)==PLR_LIFE_AT,"boot page ABI");
 static __attribute__((noreturn)) void PlrColdReset(void){
@@ -1020,9 +1032,18 @@ Boot (
     Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType,
                                  EFI_SIZE_TO_PAGES (AudioHeapBytes), &Candidate);
     if (!EFI_ERROR (Status)) {
+      // PLR110 prelude.c admits this low DXE heap only after the FDT check.
+      // Never zero an arbitrary DMA32 address returned by a mismatched map.
+      if ((Candidate & (EFI_PAGE_SIZE - 1)) != 0 ||
+          Candidate < 0xbbd40000ULL ||
+          Candidate > 0xc2240000ULL - AudioHeapBytes) {
+        gBS->FreePages (Candidate, EFI_SIZE_TO_PAGES (AudioHeapBytes));
+        Status = EFI_COMPROMISED_DATA;
+        goto Fail;
+      }
       AudioHeapAddress = Candidate;
       ZeroMem ((VOID *)(UINTN)AudioHeapAddress, AudioHeapBytes);
-      WriteBackDataCacheRange ((VOID *)(UINTN)AudioHeapAddress, AudioHeapBytes);
+      DarwinFlush (AudioHeapAddress, AudioHeapBytes);
       WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + AudioHeapOffset), AudioHeapAddress);
       WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + AudioHeapOffset + 8), AudioHeapBytes);
       DEBUG ((DEBUG_ERROR, "DARWINBOOT: Audio PD heap pa=0x%lx size=0x%lx\n", AudioHeapAddress, (UINT64)AudioHeapBytes));
@@ -1173,6 +1194,9 @@ Boot (
       if (Attempt == 0) { goto Fail; }
       PlrColdReset ();
     }
+    PlrRadioMap radioMap;
+    plrRadioStart(&radioMap);
+    plrRadioScan(&radioMap,0,Map,MapSize,Stride,Version);
     // No boot service runs between this map and ExitBootServices, so the records and the tables describe the
     // memory XNU gets and the free memory outside it.
     if (InputsOffset != MAX_UINTN) {
@@ -1204,6 +1228,9 @@ Boot (
     Reservation->life.treeCrc=PlrFwCrc(Reservation->record);
     if(!PlrLifeReady(&Reservation->life) || !Reservation->producerClosed || Reservation->producerActive)
       PlrColdReset();
+    plrRadioScan(&radioMap,1,Map,MapSize,Stride,Version);
+    radioMap.crc=plrRadioCrc(&radioMap,Epoch,Key);
+    CopyMem((UINT8 *)Args+PLR_RMAP_AT,&radioMap,sizeof(radioMap));
     CopyMem(life,&Reservation->life,sizeof(*life));
     Status = gBS->ExitBootServices (mImage, Key);
     if (!EFI_ERROR (Status)) {

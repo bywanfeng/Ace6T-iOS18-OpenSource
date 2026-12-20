@@ -72,7 +72,41 @@ inline bool checkScaled(const Surface &d,const Surface &s){
     }
     return true;
 }
-inline void copyScaled(Surface dst,Surface src){
+// 64-byte bursts on the private, completed linear A829 output only.
+// The destination must be a write-combined RAM framebuffer. Use integer
+// registers only, without reading back the scanout or touching row padding.
+inline bool copyScaled(Surface dst,Surface src,bool combine=false){
+    if(combine && !((dst.base|src.base|dst.stride|src.stride)&15u) &&
+       (dst.width==1272 || dst.width==1080) && dst.width==src.width && dst.height==src.height &&
+       valid(dst,dst.width,dst.height) && valid(src,src.width,src.height) &&
+       (dst.base>=src.base+src.bytes || src.base>=dst.base+dst.bytes)) {
+        typedef uint64_t __attribute__((may_alias)) Word;
+        constexpr Word alpha=0xff000000ff000000ULL;
+        const unsigned words=dst.width/2u;
+        for(unsigned y=0;y<dst.height;y++) {
+            const auto *in=reinterpret_cast<const Word *>(src.base+y*src.stride);
+            auto *out=reinterpret_cast<volatile Word *>(dst.base+y*dst.stride);
+            unsigned i=0;
+            for(;i+8u<=words;i+=8u){
+                const Word a=in[i]|alpha,b=in[i+1]|alpha,c=in[i+2]|alpha,d=in[i+3]|alpha;
+                const Word e=in[i+4]|alpha,f=in[i+5]|alpha,g=in[i+6]|alpha,h=in[i+7]|alpha;
+#if defined(__aarch64__)
+                __asm__ volatile(
+                    "stp %x1,%x2,[%x0]\n"
+                    "stp %x3,%x4,[%x0,#16]\n"
+                    "stp %x5,%x6,[%x0,#32]\n"
+                    "stp %x7,%x8,[%x0,#48]"
+                    :: "r"(out+i),"r"(a),"r"(b),"r"(c),"r"(d),"r"(e),"r"(f),"r"(g),"r"(h)
+                    : "memory");
+#else
+                out[i]=a;out[i+1]=b;out[i+2]=c;out[i+3]=d;
+                out[i+4]=e;out[i+5]=f;out[i+6]=g;out[i+7]=h;
+#endif
+            }
+            for(;i<words;i++)out[i]=in[i]|alpha;
+        }
+        return true;
+    }
     typedef uint64_t __attribute__((may_alias)) Pair;
     for(unsigned y=0;y<dst.height;y++){
         uintptr_t dest=dst.base+dst.stride*y,source=src.base+src.stride*y;
@@ -94,11 +128,13 @@ inline void copyScaled(Surface dst,Surface src){
             for(unsigned x=0;x<dst.width;x++)out[x]=in[x]|0xff000000u;
         }
     }
+    return false;
 }
 }
 #ifdef KERNEL
 #include <IOKit/IOMemoryDescriptor.h>
-bool plr_gpu_scale(IOMemoryDescriptor *,plrdisplay::Surface,plrdisplay::Surface);
+#include "PlrPresent.hpp"
+bool plr_gpu_scale(IOMemoryDescriptor *,plrdisplay::Surface,plrdisplay::Surface,plrdisplay::PresentTiming &);
 IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t stride,IOMemoryDescriptor *allocation);
 IOReturn plr_blank_frame(IOMemoryMap *scan);
 bool plr_console_geometry(plrtouch::Layout &out);

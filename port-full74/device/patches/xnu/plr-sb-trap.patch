@@ -1,0 +1,96 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -97,6 +97,11 @@
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ #include <arm/thread.h>
+ #include <kern/backtrace.h>
++#include <machine/machine_routines.h>
++#include <vm/vm_fault_xnu.h>
++#if defined(HAS_APPLE_PAC)
++#include <ptrauth.h>
++#endif
+ #include <sys/errno.h>
+ #include <sys/signal.h>
+ #endif
+@@ -1065,10 +1070,81 @@
+ 	    trace[0], trace[1], trace[2], trace[3], trace[4], trace[5], trace[6], trace[7]);
+ }
+ 
++/* Only report plausible arm64 code addresses from this user address space.
++ * Never resolve a mapping or emit the user stack itself on the exit path. */
++static uintptr_t
++plr_sb_user_pc(vm_map_t map, uintptr_t pc)
++{
++	if ((pc & 3u) || pc < 4096 || pc >= MACH_VM_MAX_ADDRESS ||
++	    pc < vm_map_min(map) || pc >= vm_map_max(map)) {
++		return 0;
++	}
++	return pc;
++}
++
++/* The first generic exit stack can be hours older than a reattached console.
++ * Keep sampling across respawns, independently of the SIGABRT replay slots. */
++static void
++plr_sb_trap(unsigned int pid)
++{
++	static unsigned int reports;
++	unsigned int n = __atomic_add_fetch(&reports, 1u, __ATOMIC_RELAXED);
++	if (!n || (n > 16 && n % 4 != 0)) {
++		return;
++	}
++
++	task_t task = current_task();
++	vm_map_t map = task->map;
++	arm_saved_state_t *ss = find_user_regs(current_thread());
++	uintptr_t pc = 0, lr = 0, base = 0, bt[4] = { 0 };
++	unsigned int slide = 0, frames = 0;
++	struct backtrace_user_info info = BTUINFO_INIT;
++	info.btui_error = EINVAL;
++	info.btui_info = BTI_TRUNCATED;
++	if (ss && is_saved_state64(ss) && map && current_map() == map &&
++	    !vm_kernel_map_is_kernel(map)) {
++		pc = plr_sb_user_pc(map, (uintptr_t)get_saved_state_pc(ss));
++		lr = (uintptr_t)get_saved_state_lr(ss);
++#if defined(HAS_APPLE_PAC)
++		lr = (uintptr_t)ptrauth_strip((void *)lr, ptrauth_key_return_address);
++#endif
++		lr = plr_sb_user_pc(map, lr);
++		base = plr_sb_user_pc(map, (uintptr_t)task->mach_header_vm_address);
++		slide = task->task_shared_region_slide;
++		if (pc && ml_get_interrupts_enabled() && !get_preemption_level() &&
++		    !vm_fault_get_disabled()) {
++			/* Never page in a missing user stack, allocate a trace buffer or
++			 * switch maps. Restore the thread before any logging. */
++			vm_fault_disable();
++			frames = backtrace_user(bt, 4, NULL, &info);
++			vm_fault_enable();
++			for (unsigned int i = 0; i < frames; ++i) {
++				if (!plr_sb_user_pc(map, bt[i])) {
++					memset(&bt[i], 0, sizeof(bt) - i * sizeof(bt[0]));
++					frames = i;
++					info.btui_error = EFAULT;
++					info.btui_info |= BTI_TRUNCATED;
++					break;
++				}
++			}
++		} else {
++			info.btui_error = pc ? EDEADLK : EFAULT;
++		}
++	}
++	printf("PLR SB trap n=%u pid=%u pc=%llx lr=%llx base=%llx cacheSlide=%x "
++	    "frames=%u err=%d trunc=%u bt=%lx,%lx,%lx,%lx\n", n, pid,
++	    (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)base,
++	    slide, frames, info.btui_error, !!(info.btui_info & BTI_TRUNCATED),
++	    bt[0], bt[1], bt[2], bt[3]);
++}
++
+ void plr_record_service_exit(const char *, unsigned int, unsigned int);
+ void
+ plr_record_service_exit(const char *name, unsigned int pid, unsigned int sig)
+ {
++	if (sig == SIGTRAP && !strcmp(name, "SpringBoard")) {
++		plr_sb_trap(pid);
++	}
+ 	/* Keep a bounded set of recurring fault locations in the live log.
+ 	 * The per-service replay below still retains the first stack only. */
+ 	if (sig == SIGBUS && !strcmp(name, "backboardd")) {

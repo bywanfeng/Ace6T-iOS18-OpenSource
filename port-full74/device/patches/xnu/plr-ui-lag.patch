@@ -1,0 +1,323 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -948,6 +948,255 @@
+ }
+ #endif
+ 
++/* Keep a stable symbol for a touch provider built with or without the probe. */
++void plr_ui_activity(void);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++#include <kern/clock.h>
++#include <kern/thread_call.h>
++extern unsigned int plr_ui_sched(thread_t, uint64_t *, uint32_t *, uint32_t *, uint64_t *);
++
++/* Owned by a single THREAD_CALL_OPTIONS_ONCE worker. Times are monotonic,
++ * all timestamps in ms, CPU in us. Last-run age is a sampled lower bound
++ * on off-CPU time, not proof the UI missed a frame. */
++struct plr_ui_point {
++	uint64_t ms, cpu;
++	uint32_t cs, fg, kind, hint, age;
++};
++struct plr_ui_window {
++	uint64_t start, end;
++	uint32_t fg, n, cpu, cs, run, queue, wait, hint, age, rq, gap;
++};
++struct plr_ui_history {
++	uint64_t tid;
++	struct plr_ui_point prev;
++	struct plr_ui_window before, current;
++};
++
++static inline uint32_t
++plr_ui_limit(uint64_t value)
++{
++	return (uint32_t)(value > 999999 ? 999999 : value);
++}
++
++static void
++plr_ui_add(struct plr_ui_window *w, const struct plr_ui_point *a, const struct plr_ui_point *b)
++{
++	if (a->ms == 0 || b->ms <= a->ms || b->cpu < a->cpu) {
++		return;
++	}
++	if (w->n == 0) {
++		w->start = a->ms;
++	}
++	w->end = b->ms;
++	w->fg = b->fg;
++	w->n = plr_ui_limit(w->n + 1u);
++	uint64_t cpu = b->cpu - a->cpu;
++	w->cpu = cpu > 99999999u - w->cpu ? 99999999u : w->cpu + (uint32_t)cpu;
++	w->cs = plr_ui_limit((uint64_t)w->cs + (uint32_t)(b->cs - a->cs));
++	uint32_t gap = plr_ui_limit(b->ms - a->ms);
++	if (gap > w->gap) {
++		w->gap = gap;
++	}
++	if (b->kind == 1) {
++		w->run = plr_ui_limit(w->run + 1u);
++	} else if (b->kind == 2) {
++		w->queue = plr_ui_limit(w->queue + 1u);
++		if (b->age > w->rq) {
++			w->rq = b->age;
++		}
++	} else if (b->kind == 3) {
++		w->wait = plr_ui_limit(w->wait + 1u);
++		if (b->age >= w->age) {
++			w->age = b->age;
++			w->hint = b->hint;
++		}
++	}
++}
++
++static void
++plr_ui_emit(unsigned slot, const struct plr_ui_window *w, uint64_t touch, unsigned pre)
++{
++	if (!w->n) {
++		return;
++	}
++	printf("PLR uilag v1 ms=%llu touch=%llu slot=%u fg=%u pre=%u span=%u n=%u "
++	    "cpu=%u cs=%u run=%u queue=%u wait=%u hint=%u age=%u rq=%u gap=%u\n",
++	    w->end, touch, slot, w->fg, pre, plr_ui_limit(w->end - w->start), w->n,
++	    w->cpu, w->cs, w->run, w->queue, w->wait, w->hint, w->age, w->rq, w->gap);
++}
++
++static void
++plr_ui_ingest(struct plr_ui_history *h, unsigned slot, uint64_t tid,
++    const struct plr_ui_point *p, uint64_t touch, bool starting, bool active, bool ending)
++{
++	if (tid != h->tid || p->ms < h->prev.ms || p->cpu < h->prev.cpu) {
++		*h = (struct plr_ui_history){ .tid = tid, .prev = *p };
++		return;
++	}
++	if (starting) {
++		/* Never call a snapshot taken after the first input a baseline. */
++		const struct plr_ui_window *w = h->current.n ? &h->current : &h->before;
++		if (w->end < touch && touch - w->end <= 1500) {
++			plr_ui_emit(slot, w, touch, 1);
++		}
++		h->before = (struct plr_ui_window){0};
++		h->current = (struct plr_ui_window){0};
++	}
++	plr_ui_add(&h->current, &h->prev, p);
++	h->prev = *p;
++	if (active || ending) {
++		if (ending || (h->current.n && h->current.end - h->current.start >= 500)) {
++			plr_ui_emit(slot, &h->current, touch, 0);
++			h->current = (struct plr_ui_window){0};
++		}
++	} else if (h->current.n && h->current.end - h->current.start >= 750) {
++		h->before = h->current;
++		h->current = (struct plr_ui_window){0};
++	}
++}
++
++/* No retained proc/task/thread across samples. The globally unique main TID
++ * must resolve in this exact process even after PID reuse or exec. */
++static struct {
++	int pid;
++	uint64_t tid;
++	struct plr_ui_history history;
++} plr_ui_slots[3];
++static thread_call_t plr_ui_call;
++static uint64_t plr_ui_last, plr_ui_first, plr_ui_tail;
++static unsigned plr_ui_initialized;
++
++static uint64_t
++plr_ui_ms(uint64_t ticks)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(ticks, &ns);
++	return ns / 1000000;
++}
++
++void
++plr_ui_activity(void)
++{
++	thread_call_t call = __atomic_load_n(&plr_ui_call, __ATOMIC_ACQUIRE);
++	if (!call) {
++		return;
++	}
++	uint64_t now = mach_absolute_time();
++	uint64_t old = __atomic_load_n(&plr_ui_last, __ATOMIC_RELAXED);
++	if (now <= old) {
++		return;
++	}
++	bool start = !old || now - old > plr_ui_tail;
++	if (start) {
++		__atomic_store_n(&plr_ui_first, now, __ATOMIC_RELAXED);
++	}
++	if (__atomic_compare_exchange_n(&plr_ui_last, &old, now, false,
++	    __ATOMIC_RELEASE, __ATOMIC_RELAXED) && start) {
++		/* One asynchronous kick per burst. No lookup or printing here. */
++		thread_call_enter(call);
++	}
++}
++
++static bool
++plr_ui_fetch(int pid, uint64_t tid, struct plr_ui_point *p)
++{
++	if (!pid || !tid) {
++		return false;
++	}
++	proc_t proc = proc_find(pid);
++	if (!proc) {
++		return false;
++	}
++	task_t task = proc_task(proc);
++	thread_t th = task ? task_findtid(task, tid) : THREAD_NULL;
++	if (!th) {
++		proc_rele(proc);
++		return false;
++	}
++	p->fg = proc_get_effective_task_policy(task, TASK_POLICY_ROLE) == TASK_FOREGROUND_APPLICATION;
++	uint64_t cpu, since;
++	p->kind = plr_ui_sched(th, &cpu, &p->cs, &p->hint, &since);
++	uint64_t stamp = mach_absolute_time();
++	thread_deallocate(th);
++	proc_rele(proc);
++	p->ms = plr_ui_ms(stamp);
++	absolutetime_to_nanoseconds(cpu, &p->cpu);
++	p->cpu /= 1000;
++	p->age = since && since < stamp ? plr_ui_limit(plr_ui_ms(stamp - since)) : 0;
++	return true;
++}
++
++static void
++plr_ui_sample(thread_call_param_t unused0, thread_call_param_t unused1)
++{
++	(void)unused0;
++	(void)unused1;
++	static bool previous;
++	uint64_t touch = __atomic_load_n(&plr_ui_last, __ATOMIC_ACQUIRE);
++	uint64_t first = __atomic_load_n(&plr_ui_first, __ATOMIC_RELAXED);
++	uint64_t now = mach_absolute_time();
++	bool active = touch && now >= touch && now - touch <= plr_ui_tail;
++	bool starting = active && !previous;
++	bool ending = !active && previous;
++	uint64_t event = plr_ui_ms(starting && first <= touch ? first : touch);
++	for (unsigned slot = 0; slot < 3; slot++) {
++		uint64_t tid = __atomic_load_n(&plr_ui_slots[slot].tid, __ATOMIC_ACQUIRE);
++		int pid = __atomic_load_n(&plr_ui_slots[slot].pid, __ATOMIC_RELAXED);
++		struct plr_ui_history *h = &plr_ui_slots[slot].history;
++		struct plr_ui_point p = {0};
++		if (plr_ui_fetch(pid, tid, &p) &&
++		    tid == __atomic_load_n(&plr_ui_slots[slot].tid, __ATOMIC_ACQUIRE)) {
++			plr_ui_ingest(h, slot, tid, &p, event, starting, active, ending);
++		} else {
++			*h = (struct plr_ui_history){0};
++		}
++	}
++	previous = active;
++	uint64_t deadline;
++	clock_interval_to_deadline(active ? 25 : 250, NSEC_PER_MSEC, &deadline);
++	thread_call_enter_delayed(__atomic_load_n(&plr_ui_call, __ATOMIC_ACQUIRE), deadline);
++}
++
++static void
++plr_ui_track(proc_t proc, thread_t th, const char *name)
++{
++	if (!th || get_threadtask(th) != proc_task(proc)) {
++		return;
++	}
++	unsigned slot;
++	if (!strcmp(name, "SpringBoard")) {
++		slot = 0;
++	} else if (!strcmp(name, "Preferences")) {
++		slot = 1;
++	} else if (!strcmp(name, "backboardd")) {
++		slot = 2;
++	} else {
++		return;
++	}
++	__atomic_store_n(&plr_ui_slots[slot].pid, proc_getpid(proc), __ATOMIC_RELAXED);
++	__atomic_store_n(&plr_ui_slots[slot].tid, thread_tid(th), __ATOMIC_RELEASE);
++	if (__atomic_exchange_n(&plr_ui_initialized, 1u, __ATOMIC_ACQ_REL)) {
++		return;
++	}
++	int enabled = 0;
++	if (!PE_parse_boot_argn("plr-ui-lag", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	thread_call_t call = thread_call_allocate_with_options(plr_ui_sample, NULL,
++	    THREAD_CALL_PRIORITY_USER, THREAD_CALL_OPTIONS_ONCE);
++	if (call) {
++		nanoseconds_to_absolutetime(2000000000ULL, &plr_ui_tail);
++		__atomic_store_n(&plr_ui_call, call, __ATOMIC_RELEASE);
++		thread_call_enter(call);
++	}
++}
++#else
++void
++plr_ui_activity(void)
++{
++}
++#endif
++
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+ /* Match the full exec basename. p_comm truncates both migration helpers.
+  * Adapted from nuwa BootProcessProbe's startup process list. */
+@@ -4835,6 +5084,11 @@
+ 		const char *plr_name = plr_boot_name(p);
+ 		if (plr_name) {
+ 			printf("PLR exec %d %s\n", proc_getpid(p), plr_name);
++			/* Both fork1 (ordinary spawn) and SETEXEC publish the new
++			 * main thread in imgp. Track the child, never the caller. */
++			if (imgp) {
++				plr_ui_track(p, imgp->ip_new_thread, plr_name);
++			}
+ 		}
+ #endif
+ 	}
+@@ -5447,6 +5701,7 @@
+ 		const char *plr_name = plr_boot_name(p);
+ 		if (plr_name) {
+ 			printf("PLR exec %d %s\n", proc_getpid(p), plr_name);
++			plr_ui_track(p, imgp->ip_new_thread, plr_name);
+ 		}
+ #endif
+ 	}
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -1969,6 +1969,42 @@
+ 	return kernel_thread_start_priority(continuation, parameter, -1, new_thread);
+ }
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++/* The caller owns a reference. Sample counters without thread_info's
++ * update_priority, cross-CPU interrupts, user memory or thread suspension.
++ * TH_RUN and not on a runq also includes scheduler transitions. */
++unsigned int plr_ui_sched(thread_t, uint64_t *, uint32_t *, uint32_t *, uint64_t *);
++unsigned int
++plr_ui_sched(thread_t th, uint64_t *cpu, uint32_t *cs, uint32_t *hint, uint64_t *since)
++{
++	unsigned int kind = 0;
++	spl_t s = splsched();
++	thread_lock(th);
++	*cpu = recount_thread_time_mach(th);
++	*cs = th->c_switch;
++	*hint = 0;
++	*since = 0;
++	int state = th->state;
++	if ((state & (TH_TERMINATE | TH_TERMINATE2 | TH_SUSP | TH_WAKING)) == 0) {
++		if ((state & (TH_RUN | TH_WAIT)) == TH_RUN) {
++			if (thread_get_runq(th) != PROCESSOR_NULL) {
++				kind = 2;
++				*since = th->last_made_runnable_time;
++			} else {
++				kind = 1;
++			}
++		} else if ((state & (TH_RUN | TH_WAIT)) == TH_WAIT) {
++			kind = 3;
++			*hint = th->block_hint <= 31 ? (uint32_t)th->block_hint : 0;
++			*since = th->last_run_time;
++		}
++	}
++	thread_unlock(th);
++	splx(s);
++	return kind;
++}
++#endif
++
+ /* Separated into helper function so it can be used by THREAD_BASIC_INFO and THREAD_EXTENDED_INFO */
+ /* it is assumed that the thread is locked by the caller */
+ static void

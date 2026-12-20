@@ -1,0 +1,64 @@
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -253,8 +253,32 @@
+     }
+     return nullptr;
+ }
++#if !TARGET_OS_OSX
++// Match only the complete program name AND a job-local opt-in. Other Metal
++// clients, including the render server, keep the original provider.
++static bool plrIconCpu(const char *name, const char *flag) {
++    return name && !strcmp(name, "iconservicesagent") && flag && !strcmp(flag, "1");
++}
++static void plrMetalEvent(unsigned event) {
++    static unsigned seen;
++    if (event > 6 || (__atomic_fetch_or(&seen, 1u << event, __ATOMIC_RELAXED) & (1u << event))) return;
++    const char *name = getprogname();
++    unsigned role = 0;
++    const char *const roles[] = {"backboardd", "SpringBoard", "iconservicesagent", "Preferences", "cameracaptured"};
++    for (unsigned i = 0; name && i < sizeof roles / sizeof roles[0]; ++i)
++        if (!strcmp(name, roles[i])) {role = i + 1; break;}
++    if (role) os_log(OS_LOG_DEFAULT, "PLR metal v1 role=%{public}u event=%{public}u", role, event);
++}
++#endif
+ static unsigned gClientPort;
+ static void clientFailure(unsigned port, const char *step, const char *detail) {
++#if !TARGET_OS_OSX
++    // Arbitrary problem text can contain application content or cache paths.
++    (void)port;
++    (void)detail;
++    plrMetalEvent(!strcmp(step, "no-turnip") ? 1 : !strcmp(step, "no-device") ? 2 :
++                  !strcmp(step, "no-cachedir") ? 3 : !strcmp(step, "problem") ? 4 : 5);
++#else
+     if (Gpu *gpu = makeGpu(port)) {
+         // The row holds 63 characters: the common prefix goes, and a long reason keeps its start (what was refused) and its end (why).
+         if (!detail) detail = "";
+@@ -277,6 +301,7 @@
+                                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{streamText(*target, row.c_str());});
+             }
+     }
++#endif
+ }
+ static id clientDevice(unsigned port) {
+     char turnip[1024];
+@@ -339,6 +364,9 @@
+     // encoder with no reason anywhere readable (its own log lines need the plugin's format strings, which the device does not keep), and a
+     // once-a-second reader never ran before the crash (i568).
+     if (device) {
++#if !TARGET_OS_OSX
++        plrMetalEvent(6);
++#endif
+         gClientPort = port;
+         native_bridge_metal_problem_hook = [](const char *problem) {clientFailure(gClientPort, "problem", problem);};
+         char problem[200] = {};
+@@ -915,6 +943,10 @@
+ #else
+     self = [super init];
+     if (!self || !port) return nil;
++    if (publish::plrIconCpu(getprogname(), getenv("PLR_ICON_CPU"))) {
++        publish::plrMetalEvent(0);
++        return nil;
++    }
+ #endif
+     if (publish::requested()) return publish::deviceForPort(port);
+     static bool attempted;

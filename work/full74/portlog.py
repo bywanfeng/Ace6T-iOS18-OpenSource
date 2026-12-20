@@ -2,7 +2,7 @@
 
 libusb cannot report a connect that failed before the OS created the device.
 Use changes in IORegistry statistics during bring-up, plus a bounded extract
-of the kernel's port log. Ignore device strings and serial numbers.
+of the kernel's port log. Only the matched local profile keeps raw lines.
 """
 from pathlib import Path
 import datetime as dt
@@ -154,11 +154,14 @@ def connection_log(folder):
         key=(ms,m[2])
         if '@14100000' in line:scope.add(key)
         lines.append((key,line))
+    import xnuusb
+    local=xnuusb.local_ui_profile(folder)
     data=[];groups={}
     for key,line in lines:
         if key not in scope:continue
-        line=re.sub(r'(0x[0-9a-fA-F]{4}/[0-9a-fA-F]{4}/)\S+',r'\1[redacted]',line)
-        line=re.sub(r'(?i)(SN:|serial(?: number)?[=: ]+)[0-9A-Za-z._-]+',r'\1[redacted]',line)
+        if not local:
+            line=re.sub(r'(0x[0-9a-fA-F]{4}/[0-9a-fA-F]{4}/)\S+',r'\1[redacted]',line)
+            line=re.sub(r'(?i)(SN:|serial(?: number)?[=: ]+)[0-9A-Za-z._-]+',r'\1[redacted]',line)
         data.append(line)
         groups.setdefault(key,[]).append(line)
     if not any('destroying 0x18d1/d00d/' in s for s in data):raise ValueError('missing disconnect')
@@ -176,7 +179,8 @@ def connection_log(folder):
                            block_set_address=bool(word&512),timeout_ms=int(m[3]),result_code=addresses[0])
         result.append(rec)
     info=dict(boot_id=folder.name,origin=start.isoformat(),begin=begin.isoformat(),end=end.isoformat(),
-              scope='macOS unified log, HS01 or same timestamp and kernel thread; serial numbers removed; not a USB packet capture',
+              scope='macOS unified log, HS01 or same timestamp and kernel thread',
+              serial_numbers_removed=not local,packet_capture=False,
               events=result,lines=len(data),after_volume_receipt=handoff_events(state,data))
     with (folder/'usb-host.log').open('x') as f:f.write('\n'.join(data)+'\n')
     with (folder/'usb-host.json').open('x') as f:json.dump(info,f,indent=2);f.write('\n')

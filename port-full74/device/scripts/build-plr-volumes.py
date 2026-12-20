@@ -4,6 +4,8 @@ a=BoardArchive('PlrVolumes','plr-volumes')
 host=project/'work/board/ramroot/host/vendor'
 src=project/'src'
 driver=project/'work/island/driver'
+data_core=sha(driver/'PlrVolatileCore.hpp')
+assert data_core=='3c07555214a8041460bbcef3ea2e1a08538a8d424838a788fe73ae9c4c5c2493'
 vr=host/'VerifiedRoot'
 a.includes += [vr,host/'RamBlock',host/'ShengUfs',src/'ramroot',project/'work/root-src',src/'iokit',driver,src/'staging',src/'volumes',project/'work/full74/fw',project/'work/volume-owner']
 a.compile(project/'work/full74/fw/PlrReceipt.c',extra=('-DPLR_RECEIPT_READER_ONLY',))
@@ -18,7 +20,7 @@ a.includes += [board]
 a.compile(board/'PlrBoardOwner.cpp')
 for source,tail,dest,expected in [
  (src/'iokit/PlrReadOnly.cpp','plr_publish_pair','ReadOnlyBody.inc','989e243d28004a96be0c801d7c0f3ff48c7b2f6f78df09fff0f5c589b25dc830'),
- (driver/'PlrVolatileData.cpp','plr_publish_volatile_data','DataBody.inc','e2276479fdf71aeb1c5a16000232fc664632c6efbbe5cdcc7a249b40d20e9579')]:
+ (driver/'PlrVolatileData.cpp','plr_publish_volatile_data','DataBody.inc','d99e8a9b4c397982c80becc226303e60d49c7c06f431296d9ebc6e0701bf9bf2')]:
     assert sha(source)==expected
     body=source.read_text().split('\nIOReturn '+tail+'(')
     assert len(body)==2 and 'registerService(' not in body[0]
@@ -53,4 +55,5 @@ original=tree/'build/apple-key-store-state/NativeKeyStoreEvents.o'
 a.objects.append(late_object(state,original,a.out))
 a.compile(kit/'PlrRamState.cpp')
 a.compile(kit/'PlrBootSample.c')
-a.archive(virtual_methods_each=len(slots),order=['SystemOS','Data','OS'],state_source=sha(state),state_object=sha(original))
+a.archive(virtual_methods_each=len(slots),order=['SystemOS','Data','OS'],state_source=sha(state),state_object=sha(original),
+          data_core=data_core)

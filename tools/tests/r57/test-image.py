@@ -49,7 +49,13 @@ blob=data['kernel.macho.gpuaddon']
 assert sha(blob)==payload['gpuaddon_sha256'] and blob==(out.parent/'plr110.gpuaddon').read_bytes()
 checked=addon.verify(blob,out.parent/'addon-stage',trusted)
 assert checked==payload['gpuaddon_checks']
-for marker in (b'PLR backboardd BUS',b'PLR asset',b'PLR audio HAL maps=',b'PLR motion SNS service=',
+# The new EFI publishes a real heap. Its matching diagnostic image must
+# stop before audio DMA/donation. Retain the old check on historical stages.
+audio_marker=b'PLR audio HAL maps='
+if boot.get('loader_checks',{}).get('diagnostic'):
+    assert audio_marker not in data['kernel.macho']
+    audio_marker=b'PLR audio v1 phase=%u apm=%d rpc=%u heap=%u pool4m=%u wait_ms=%u polls=%u rc=%d assign=0 audio_dma=0 play=0'
+for marker in (b'PLR backboardd BUS',b'PLR asset',audio_marker,b'PLR motion SNS service=',
                b'PLR torch PM8550',b'PLR camera AppleH13CamIn',b'PLR backlight DCS51',
                b'Ace6t WPSS passive channels=',b'network namer opened',b'Ace6t Wi-Fi DHCP phase=',
                b'ACE6T_GPU submit #',b'plr-utc',b'PerfPowerServicesExtended',b'AppleRawExternalConnected'):

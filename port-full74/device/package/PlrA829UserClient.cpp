@@ -7,6 +7,7 @@
 //   ace6t_wdt_rebase_desktop().
 // - Gated by plr-a829-uc=1; enforces a single IOAcceleratorES provider.
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <kern/clock.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/OSKextLib.h>
@@ -18,8 +19,11 @@
 #include "OriginalAcceleratorABI.h"
 #include "Ace6tA829Runtime.h"
 #include "NativeAdrenoABI.h"
+#include "PlrGpuClients.hpp"
 
 extern "C" kmod_info_t g_kernel_kmod_info;
+extern "C" bool plr_ui_gpu_thread(unsigned role,uint64_t tid);
+extern "C" unsigned plr_last_hid(uint64_t cutoff,uint64_t *us);
 extern "C" void proc_selfname(char *buf, int size);
 
 namespace {
@@ -40,9 +44,38 @@ static unsigned gUcErrors[32], gUcNotes;
 static bool logSample(unsigned n) {
     return n <= 4 || !(n & (n - 1));
 }
-static void logClientActivity(bool isSubmit) {
-    char name[17] = {};
+static plrgpu::Observer gpuObserver;
+static plrgpu::TraceLimit gpuTrace;
+static uint32_t connectionCount;
+static uint64_t gpuMicros(uint64_t ticks) {
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(ticks,&ns);
+    return ns/1000;
+}
+static void timedClient(plrgpu::Role role,plrgpu::Stage stage,uint32_t connection,
+                        IOReturn result,uint64_t begin,uint64_t locked,uint64_t end,uint64_t fence,
+                        unsigned hid,uint64_t hidAt) {
+    if (role==plrgpu::Other || (stage!=plrgpu::Submit && stage!=plrgpu::WaitFence)) return;
+    plrgpu::Interval i{gpuMicros(begin),gpuMicros(locked),gpuMicros(end),hidAt,hid};
+    unsigned reason=0;
+    if (!gpuTrace.take(role,stage,i,result!=kIOReturnSuccess,reason)) return;
+    IOLog("PLR gpuwait v1 role=%u stage=%u client=%u hid=%u us=%llu gate_us=%llu call_us=%llu fence=%llu rc=%x why=%u\n",
+          unsigned(role),unsigned(stage),connection,i.hid,i.start,i.wait(),i.run(),fence,unsigned(result),reason);
+}
+static plrgpu::Role clientRole(task_t task) {
+    if (task!=current_task()) return plrgpu::Other;
+    char name[64] = {};
     proc_selfname(name, sizeof(name));
+    return plrgpu::classify(name);
+}
+static void observeClient(plrgpu::Role role,plrgpu::Stage stage,IOReturn rc,bool lost) {
+    plrgpu::Totals c{};
+    if (gpuObserver.record(role,stage,!rc,rc==kIOReturnTimeout,c))
+        IOLog("PLR gpu v1 role=%u stage=%u ok=%u fail=%u timeout=%u rc=%x lost=%u\n",
+              unsigned(role),unsigned(stage),c.ok,c.failed,c.timeout,unsigned(rc),unsigned(lost));
+}
+static void logClientActivity(bool isSubmit,plrgpu::Role role) {
+    const char *name=plrgpu::label(role);
     if (isSubmit) {
         const unsigned n = __atomic_add_fetch(&gUcSubmits, 1u, __ATOMIC_RELAXED);
         if (logSample(n) || (n & 4095u) == 0)
@@ -68,10 +101,12 @@ public:
 class AGXDeviceUserClient : public IOUserClient {
     OSDeclareDefaultStructors(AGXDeviceUserClient)
     task_t owner = nullptr;
+    plrgpu::Role role = plrgpu::Other;
     IOLock *gate = nullptr;
     Ace6tA829Buffers buffers;
     bool closed = false, lost = false;
     uint64_t completed = 0, nextQueue = 1;
+    uint32_t serial = 0;
     IOBufferMemoryDescriptor *statusMem = nullptr;
     NativeAdrenoSharedStatus *statusLine = nullptr;
     struct Queue { Queue *next; uint64_t id; } *queues = nullptr;
@@ -98,6 +133,8 @@ public:
     bool initWithTask(task_t task, void *security, UInt32 type, OSDictionary *props) override {
         if (!IOUserClient::initWithTask(task, security, type, props)) return false;
         owner = task;
+        role = clientRole(task);
+        serial = __atomic_add_fetch(&connectionCount,1u,__ATOMIC_RELAXED);
         gate = IOLockAlloc();
         if (!gate) return false;
         statusMem = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut | kIOMemoryKernelUserShared, 4096, 4096);
@@ -126,12 +163,21 @@ public:
     }
     IOReturn externalMethod(uint32_t method, IOExternalMethodArguments *a,
         IOExternalMethodDispatch *, OSObject *, void *) override {
+        const uint64_t begin=mach_absolute_time();
+        // Acquire the touch mark before a long gate wait, using the original
+        // absolute tick as cutoff. Commands that start mid-swipe must not
+        // inherit later contacts or lose the mark on a history wrap.
+        uint32_t header[2] = {};
+        if (a && a->structureInput && a->structureInputSize >= sizeof(header))
+            memcpy(header,a->structureInput,sizeof(header));
+        const auto intent=plrgpu::stage(header[0]==0x4e544e4cu?header[1]:method);
+        uint64_t hidAt=0;
+        const unsigned hid=(intent==plrgpu::Submit || intent==plrgpu::WaitFence) ?
+            plr_last_hid(begin,&hidAt) : 0;
         IOLockLock(gate);
+        const uint64_t locked=mach_absolute_time();
         IOReturn result = kIOReturnNotOpen;
         if (!closed && !lost) {
-            uint32_t header[2] = {};
-            if (a && a->structureInput && a->structureInputSize >= sizeof(header))
-                memcpy(header, a->structureInput, sizeof(header));
             if (header[0] == 0x4e544e4cu) {
                 method = header[1];
                 if (method == UINT32_MAX && a->structureInputSize == sizeof(header) &&
@@ -148,7 +194,19 @@ public:
         }
         ace6t_a829_runtime_note(0, method);
         ace6t_a829_runtime_note(1, result);
+        const bool wasLost=lost;
+        const uint64_t fence=completed;
+        const uint64_t end=mach_absolute_time();
         IOLockUnlock(gate);
+        if (method==plrgpu::threadMethod) {
+            // A profiling failure is not a failed GPU command.
+            IOLog("PLR gpuack v1 us=%llu client=%u role=%u rc=%x\n",
+                  gpuMicros(end),serial,unsigned(role),unsigned(result));
+            return result;
+        }
+        const auto stage=plrgpu::stage(method);
+        timedClient(role,stage,serial,result,begin,locked,end,fence,hid,hidAt);
+        observeClient(role,stage,result,wasLost);
         if (result && result != kIOReturnTimeout) {
             unsigned &counter = gUcErrors[method < 31 ? method : 31];
             const unsigned n = __atomic_add_fetch(&counter, 1u, __ATOMIC_RELAXED);
@@ -195,21 +253,25 @@ static IOReturn newA829Client(IOService *provider, task_t task, void *security,
         !client->attach(provider) || !client->start(provider)) {
         client->release(); return kIOReturnError;
     }
-    logClientActivity(false);
+    logClientActivity(false,clientRole(task));
     *out = client; return kIOReturnSuccess;
 }
 
 IOReturn NativeAdrenoGpuPublished::newUserClient(task_t task, void *security, UInt32 type,
     OSDictionary *props, IOUserClient **out) {
-    return type ? kIOReturnUnsupported : newA829Client(this, task, security, type, props, out);
+    const auto rc=type ? kIOReturnUnsupported : newA829Client(this, task, security, type, props, out);
+    observeClient(clientRole(task),plrgpu::Open,rc,false);
+    return rc;
 }
 
 IOReturn AGXAccelerator::newUserClient(task_t task, void *security, UInt32 type,
     OSDictionary *props, IOUserClient **out) {
     // Only native Adreno user clients (0x4147u). iOS 27 GOP handoff (0x4148u) is unsupported.
-    return type == 0x4147u
+    const auto rc=type == 0x4147u
         ? newA829Client(this, task, security, type, props, out)
         : kIOReturnUnsupported;
+    observeClient(clientRole(task),plrgpu::Open,rc,false);
+    return rc;
 }
 
 IOReturn AGXDeviceUserClient::call(uint32_t method, IOExternalMethodArguments *a) {
@@ -223,6 +285,11 @@ IOReturn AGXDeviceUserClient::call(uint32_t method, IOExternalMethodArguments *a
     #define BOTH(T,R) T q{}; R r{}; if (!shape(sizeof(q),sizeof(r))) return kIOReturnBadArgument; memcpy(&q,a->structureInput,sizeof(q))
     #define REPLY() do {memcpy(a->structureOutput,&r,sizeof(r));return kIOReturnSuccess;} while(0)
     switch (method) {
+    case plrgpu::threadMethod: {
+        INPUT(plrgpu::ThreadRecord);
+        if (owner!=current_task() || !plrgpu::validThread(q,role)) return kIOReturnBadArgument;
+        return plr_ui_gpu_thread(unsigned(q.value[1]),q.value[0]) ? kIOReturnSuccess : kIOReturnNotReady;
+    }
     case NativeAdrenoMethodGetDeviceInfo: {
         // Firmware, completion and context queues occupy global GPU VAs through 0x6040cfff.
         NativeAdrenoAbiDeviceInfo r{0x44030a20,2432*1024,0x100000,
@@ -330,7 +397,7 @@ IOReturn AGXDeviceUserClient::call(uint32_t method, IOExternalMethodArguments *a
         if (ibs != stackIbs) IOFree(ibs,q->buffer_count * sizeof(Ace6tA829Ib));
         if (status) { publishStatusLocked(); return status; }
         ++completed;
-        logClientActivity(true); // count accepted submissions, including a completed fence
+        logClientActivity(true,role); // count accepted submissions, including a completed fence
         publishStatusLocked();
         NativeAdrenoAbiSubmitReply r{completed}; REPLY();
     }

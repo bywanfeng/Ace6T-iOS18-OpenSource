@@ -49,6 +49,9 @@ if os.environ.get('PLR_TOUCH_IMAGE')=='1':
     assert b'ACE6T_BUTTONS:' in blob
     assert b'PLR S3910 edge wrapper installed' in blob
     args.extend(['plr-spi4=1','ace6t-buttons=1'])
+    if read(d/'addon-stage/userspace-trust.json').get('local_ui'):
+        assert b'PLR uilag v1' in blob
+        args.append('plr-ui-lag=1')
 if os.environ.get('PLR_A829_UC')=='1' and 'plr-a829-uc=1' not in args:
     blob=kernel.read_bytes()
     assert b'ACE6T_GPU user service published' in blob
@@ -86,6 +89,7 @@ with tempfile.TemporaryDirectory(dir=d) as tmp:
         import struct
         tc_count,=struct.unpack_from('<I',tb,0)
         assert tc_count==3
+        original_cdhashes=set()
         actual_owner=[]
         for idx in range(tc_count):
             start,=struct.unpack_from('<I',tb,4+4*idx)
@@ -98,6 +102,7 @@ with tempfile.TemporaryDirectory(dir=d) as tmp:
                 at=start+24+e*24
                 assert 1<=tb[at+20]<=4
                 if idx==tc_count-1:actual_owner.append(tb[at:at+20].hex())
+                else:original_cdhashes.add(tb[at:at+20].hex())
                 assert e==0 or tb[at-24:at-4]<tb[at:at+20]
         assert actual_owner==owner_hashes
     trust_sha=sha(trust_for_payload)
@@ -108,6 +113,9 @@ with tempfile.TemporaryDirectory(dir=d) as tmp:
     sys.path.insert(0,str(port/'device/scripts'))
     from plr_addon_verify import verify as verify_addon
     addon_checks=verify_addon(addon.read_bytes(),d/'addon-stage',owner_hashes)
+    if os.environ.get('PLR_VOICE_HAL') == '1':
+        from plr_voice_hal import CDHASH
+        assert owner_hashes and CDHASH in original_cdhashes and CDHASH not in owner_hashes
     print('verified PLR110 addon:',addon_checks)
     for name,src in {'kernel.macho':kernel,'kernel.macho.adt':adt,'kernel.macho.trustcache':trust_for_payload,'kernel.macho.gpuaddon':addon}.items():
         shutil.copyfile(src,files/name)

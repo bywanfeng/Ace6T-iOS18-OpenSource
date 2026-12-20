@@ -129,8 +129,12 @@ static unsigned synchronize_touch(FILE *log, void *library, int relaunch) {
     return synchronized;
 }
 
-int main(void) {
+extern int plr_ui_probe(void);
+
+int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
+    if (argc == 2 && !strcmp(argv[1], "--ui-probe")) return plr_ui_probe();
+    if (argc != 1) return 64;
     FILE *log = fopen("/private/var/mobile/Library/Logs/plr-touch-state.log", "a");
     if (!log) log = stderr;
     setvbuf(log, NULL, _IOLBF, 0);

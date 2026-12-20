@@ -36,9 +36,10 @@ def qualify():
     assert INFO['image_bytes']==IMAGE.stat().st_size<=805306368 and sha(IMAGE.read_bytes())==SHA
     assert not (OUT/'submitted.json').exists()
     return INFO
-def call(app,*args,timeout=8):
-    p=sp.run([SDK/app,*args],env={**os.environ,'ADB_LIBUSB':'1'},capture_output=True,timeout=timeout,text=True)
-    return p.returncode,(p.stdout+p.stderr).strip()
+def call(app,*args,timeout=8,preserve_output=False):
+    p=sp.run([SDK/app,*args],env={**os.environ,'ADB_LIBUSB':'1'},capture_output=True,timeout=timeout,text=not preserve_output)
+    output=p.stdout+p.stderr
+    return p.returncode,output if preserve_output else output.strip()
 def connected():
     assert 'usb_backend: LIBUSB' in call('adb','server-status')[1]
     # A companion USB camera phone may be connected. Only ever issue device

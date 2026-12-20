@@ -397,6 +397,26 @@ extern "C" bool ace6t_a829_runtime_ready(void) {''')
         '    if (status || *lost || runtimeCosts.submits <= 3)\n        IOLog("ACE6T_GPU submit ctx=%u ibs=%u ts=%u status=%x lost=%u\\n",')
     return src
 
+def prepare_client_segments(src):
+    # The submitter owns its BO list from map through synchronous completion.
+    # The global lock still serializes all SMMU, GMU and fence operations.
+    src=replace_once(src,'    IOLockLock(runtimeGate);','''    const IOReturn prepared = buffers->preparePendingSegments();
+    const uint64_t preparedAt = mach_absolute_time();
+    IOLockLock(runtimeGate);''')
+    src=replace_once(src,'    uint64_t costs[11] = {times[0]-entered};',
+                     '    uint64_t costs[11] = {times[0]-preparedAt, preparedAt-entered};')
+    src=replace_once(src,'    IOReturn status = buffers->syncTables(runtimeGlobals,',
+                     '    IOReturn status = prepared ? prepared : buffers->syncTables(runtimeGlobals,')
+    src=replace_once(src,'    if (tableChanged) ++runtimeCosts.tableBuilds; else ++runtimeCosts.tableHits;',
+                     '''    if (!status && arena) {
+        if (tableChanged) ++runtimeCosts.tableBuilds; else ++runtimeCosts.tableHits;
+    }''')
+    src=replace_once(src,'    costs[9] = times[7]>=times[6] ? times[7]-times[6] : 0;',
+                     '    costs[9] = times[6] && times[7]>=times[6] ? times[7]-times[6] : 0;')
+    src=replace_once(src,'// 829C, counter ticks at 19.2 MHz',
+                     '// 829C, absolute ticks. 0 = gate wait, 1 = segment preparation.')
+    return src
+
 def verify_agx_vtable(obj,digest):
     sys.path.insert(0,str(tree/'kits/XnuPrelink'))
     from kc_image import Image
@@ -481,7 +501,7 @@ def build_gpu(a):
     firmware=project/'device/gpu'
     files={p.name:sha(p) for p in firmware.glob('gen80900_*')}
     assert len(files)==4
-    ddr.write_text(fit_gmu_image(upgrade_runtime_12slot(s),files['gen80900_gmu.bin']))
+    ddr.write_text(prepare_client_segments(fit_gmu_image(upgrade_runtime_12slot(s),files['gen80900_gmu.bin'])))
     records=(project/'work/collect.log').read_text().splitlines()
     for name,digest in files.items():
         assert any('gpu/'+name in row and digest in row for row in records)
@@ -504,7 +524,14 @@ def build_gpu(a):
     shutil.copyfile(kit/'PlrA829.hpp',dest/'PlrA829.hpp')
     shutil.copyfile(kit/'Ace6tA829Runtime.h',dest/'Ace6tA829Runtime.h')
     shutil.copyfile(kit/'NativeAdrenoABI.h',dest/'NativeAdrenoABI.h')
+    shutil.copyfile(kit/'PlrGpuClients.hpp',dest/'PlrGpuClients.hpp')
     shutil.copyfile(kit/'PlrA829UserClient.cpp',dest/'PlrA829UserClient.cpp')
+    # map() only enqueues the mapping. Mark this BO in importSource
+    # before the pending list is applied. Keep the shared client path intact.
+    import plr_presenter
+    for name in plr_presenter.EXPECTED:
+        path=dest/name
+        path.write_text(plr_presenter.adapt(name,path.read_text()))
     adreno_abi=project/'work/ios18/AdrenoMetal-bfb49d4'
     assert sha(adreno_abi/'OriginalAcceleratorABI.h')=='2eb54113be34c87f574d278716da09d00aac6211b7542b585510ef2a01d25c05'
     for unit in (dest/'ArmSmmu4K.c',dest/'Sm8750Scm.c',survey,ddr,dest/'PlrA829.cpp'):

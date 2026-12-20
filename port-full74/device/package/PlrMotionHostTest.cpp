@@ -165,6 +165,18 @@ void paired() {
     const QcomGlinkClient cb{nullptr, rxDsp};
     dspChannel = qcom_glink_channel(&dsp, "IPCRTR", 1024, 8, rxBuffer, &cb, nullptr, 1);
     assert(dspChannel);
+    // The host exercises GLINK progress on a second channel. The generated
+    // worker's grant and lifetime decisions are tested in motion-audio.rs.
+    uint8_t apStorage[128]{}, dspStorage[128]{};
+    unsigned audioRx = 0;
+    const QcomGlinkClient companion{nullptr, [](void *context, QcomGlinkChannel *,
+                                                const uint8_t *data, uint32_t n) {
+        assert(context && n == 4 && !memcmp(data, "tick", 4));
+        ++*static_cast<unsigned *>(context);
+    }};
+    auto *audioAp = qcom_glink_channel(&ap, "adsp_apps", 64, 2, apStorage, &companion, &audioRx, 0);
+    auto *audioDsp = qcom_glink_channel(&dsp, "adsp_apps", 64, 2, dspStorage, &companion, nullptr, 1);
+    assert(audioAp && audioDsp);
     exchange(20, false);
     assert(dspChannel->up && router.qrtr.hello_received && server.remote_count == 1);
     assert(server.remote[0].service == QCOM_SERVLOC_SERVICE);
@@ -193,14 +205,50 @@ void paired() {
     }
     assert(reports[0] == 301 && !ap.dropped && !dsp.dropped);
     clockNs += 5000000000;
-    assert(!plr_motion_poll(true) && stopped == 1);
+    assert(!plr_motion_poll(true) && router.stalled && !router.expired && !stopped);
+    assert(audioAp->up && audioDsp->up);
+    assert(!qcom_glink_send(&dsp, audioDsp, "tick", 4));
+    const auto deadline = router.deadline;
+    sendDsp(clientBase, indicationBytes(report(Accel, 404)));    // duplicate
+    sendDsp(clientBase, indicationBytes(report(Accel, 405, 0))); // unreliable
+    sendDsp(clientBase, indicationBytes(report(Gyro, 406)));     // wrong sensor
+    for (unsigned i = 0; i < 10; ++i) {
+        assert(qcom_glink_poll(&dsp) >= 0 && qcom_glink_poll(&ap) >= 0);
+        assert(!plr_motion_poll(true) && router.stalled && !router.expired && !stopped);
+        clockNs += 5000000;
+    }
+    assert(audioRx == 1 && reports[Accel] == 301 && router.deadline == deadline);
+    sendDsp(clientBase, indicationBytes(report(Accel, 407)));
+    exchange(4, true);
+    assert(!router.stalled && !router.expired && !stopped && router.deadline > deadline);
+    assert(reports[Accel] == 302 && submitted[Accel].ticks == 407);
+    assert(!ap.dropped && !dsp.dropped && audioAp->up && audioDsp->up);
+    clockNs += 5000000000;
+    assert(!plr_motion_poll(true) && router.stalled && !stopped);
+    plr_motion_finish();
+    plr_motion_finish();
+    assert(router.expired && !plr_motion_poll(true) && stopped == 1);
     // An absent SSC cannot pin the DSP worker. A disabled client stays inert.
     router = {};
     qcom_glink_init(&ap, a, b, nullptr, nullptr);
     plr_motion_open(&ap);
     assert(plr_motion_poll(true));
     clockNs += 10000000000;
-    assert(!plr_motion_poll(true) && stopped == 2 && !router.qrtr.rx_packets);
+    assert(!plr_motion_poll(true) && router.stalled && stopped == 1 && !router.qrtr.rx_packets);
+    plr_motion_finish();
+    plr_motion_finish();
+    assert(!plr_motion_poll(true) && router.expired && stopped == 2 && !router.qrtr.rx_packets);
+    // A separate owner lifetime loses the GLINK before the initial timeout.
+    router = {};
+    qcom_glink_init(&ap, a, b, nullptr, nullptr);
+    plr_motion_open(&ap);
+    assert(plr_motion_poll(true));
+    ap.broken = 1;
+    assert(!plr_motion_poll(true) && !router.stalled);
+    plr_motion_finish();
+    plr_motion_finish();
+    assert(router.expired && stopped == 3 && !router.qrtr.rx_packets);
+    std::puts("PASS companion GLINK service during SEE timeout, fresh-only recovery and idempotent stop");
 }
 void protocolTests() {
     Uid uid{};
@@ -284,5 +332,5 @@ int main() {
 #if PLR_APPLE_PARSER
     descriptors();
 #endif
-    std::puts("PASS in-memory GLINK + QRTR + SERVLOC + SEE, 303 mock samples, 50000 vector conversions and mutations");
+    std::puts("PASS in-memory GLINK + QRTR + SERVLOC + SEE, 304 mock samples, 50000 vector conversions and mutations");
 }

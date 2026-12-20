@@ -1,0 +1,118 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -63,6 +63,9 @@
+ #include <vm/vm_fault.h>
+ #include <vm/vm_kern.h>
+ #include <vm/vm_map_xnu.h>
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++#include <vm/vm_map_internal.h>
++#endif
+ 
+ #include <sys/errno.h>
+ #include <sys/kdebug.h>
+@@ -1863,6 +1866,92 @@
+ TUNABLE_WRITEABLE(int, panic_on_jit_guard, "panic_on_jit_guard", 0);
+ #endif /* MACH_ASSERT */
+ 
++
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++extern char *proc_name_address(struct proc *);
++
++/*
++ * Sample a fresh EL0 translation for an existing readable mapping. As in
++ * mmu_uvtop, mask interrupts across AT/ISB/PAR. Restore PAR and never log a PA.
++ * This samples the current translation, not a historical PTE at fault time.
++ */
++static unsigned
++plr_bb_attr(vm_offset_t addr)
++{
++	uint64_t old, par;
++	boolean_t ie = ml_set_interrupts_enabled(FALSE);
++	__asm__ volatile("mrs %0, PAR_EL1\n\t"
++	    "at s1e0r, %2\n\tisb\n\t"
++	    "mrs %1, PAR_EL1\n\tmsr PAR_EL1, %0"
++	    : "=&r"(old), "=&r"(par) : "r"(addr) : "memory");
++	(void) ml_set_interrupts_enabled(ie);
++	return (par & 1) ? 0x100u : (unsigned)(par >> 56);
++}
++
++/* An unresolved exception can still be caught. Correlate with an exit by PID. */
++static __attribute__((noinline)) void
++plr_bb_fault(arm_saved_state_t *state, uint64_t esr, vm_offset_t raw_far,
++    mach_exception_data_type_t code)
++{
++	struct proc *p = current_proc();
++	const char *name = p ? proc_name_address(p) : NULL;
++	if (!name || strcmp(name, "backboardd") || !is_saved_state64(state)) {
++		return;
++	}
++	static unsigned int reports;
++	unsigned int n = __atomic_add_fetch(&reports, 1u, __ATOMIC_RELAXED);
++	if (n > 64 && (n & (n - 1)) != 0) {
++		return;
++	}
++
++	task_t task = current_task();
++	unsigned int slide = task->task_shared_region_slide;
++	uint64_t pc = get_saved_state_pc(state);
++	vm_offset_t far = VM_USER_STRIP_TBI(raw_far);
++	vm_map_t map = current_thread()->map;
++	unsigned int attr = 0x101, prot = 0;
++	int found = -1;
++	uint64_t offset = 0, bytes = 0, span = 0, room = 0;
++	unsigned int pair = 0, mod16 = 0;
++	/* D74AP 22G100 __platform_bzero tail only. The two STNPs write
++	 * [x3,x3+64), and x0 is still the destination. No user dereference. */
++	uint64_t base = VM_USER_STRIP_TBI(saved_state64(state)->x[0]);
++	uint64_t tail = VM_USER_STRIP_TBI(saved_state64(state)->x[3]);
++	uint64_t site = pc - slide;
++	if (!(esr & ISS_DA_FNV) && (esr & ISS_DA_WNR) &&
++	    (site == 0x20cf92114ULL || site == 0x20cf92118ULL) &&
++	    tail >= base && tail - base >= 32768 - 64 && tail <= UINT64_MAX - 64) {
++		span = tail - base + 64;
++		mod16 = (unsigned)(tail & 15);
++		uint64_t dst = tail + (site == 0x20cf92118ULL ? 32 : 0);
++		pair = far >= dst && far - dst < 32;
++	}
++	if (!(esr & ISS_DA_FNV) && map && map != kernel_map &&
++	    far < vm_map_max(map) && vm_map_try_lock_read(map)) {
++		vm_map_entry_t entry;
++		found = 0;
++		if (vm_map_lookup_entry(map, far, &entry)) {
++			found = entry->is_sub_map ? 2 : 1;
++			offset = far - entry->vme_start;
++			bytes = entry->vme_end - entry->vme_start;
++			prot = entry->protection;
++			if (found == 1 && (prot & VM_PROT_READ) &&
++			    is_alignment_fault(ISS_DA_FSC(ESR_ISS(esr)))) {
++				attr = plr_bb_attr(far);
++			}
++		}
++		if (span && base < vm_map_max(map) &&
++		    vm_map_lookup_entry(map, base, &entry) && !entry->is_sub_map) {
++			room = entry->vme_end - base;
++		}
++		vm_map_unlock_read(map);
++	}
++	printf("PLR BB fault n=%u pid=%d pc=%llx cacheSlide=%x esr=%x code=%llx "
++	    "map=%d prot=%x attr=%x off=%llx size=%llx span=%llx room=%llx pair=%u mod16=%u\n",
++	    n, task_pid(task), pc, slide, (unsigned)esr, (unsigned long long)code,
++	    found, prot, attr, offset, bytes, span, room, pair, mod16);
++}
++#endif
+ 
+ static void
+ handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr,
+@@ -1997,6 +2086,11 @@
+ 	}
+ #endif
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (ESR_EC(esr) == ESR_EC_DABORT_EL0) {
++		plr_bb_fault(state, esr, fault_addr, codes[0]);
++	}
++#endif
+ 	codes[1] = fault_addr;
+ #if __has_feature(ptrauth_calls)
+ 	bool is_data_abort = (ESR_EC(esr) == ESR_EC_DABORT_EL0);

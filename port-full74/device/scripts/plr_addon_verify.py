@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import zlib
 
+import plr_voice_hal as voice
+
 EXEC = {
     'camera/H13ISP.mediacapture', 'audio/Ace6tAudio.driver/Ace6tAudio',
     'addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal',
@@ -33,7 +35,7 @@ def entries(blob):
         name = blob[at:at+n-1].decode('ascii')
         assert name not in contents and '\0' not in name and '..' not in name
         assert all(part not in ('', '.') for part in name.split('/'))
-        assert mode == (0o755 if name in EXEC else 0o644), name
+        assert mode == (0o755 if name in EXEC or name == voice.EXECUTABLE else 0o644), name
         at += (n + 7) & ~7
         assert at + packed <= size
         stream = zlib.decompressobj()
@@ -43,11 +45,17 @@ def entries(blob):
         remaining -= raw
         at += (packed + 7) & ~7
     assert at == size
+    if any(name.startswith('audio/') and not name.startswith(('audio/Ace6tAudio.driver/', voice.PREFIX))
+           for name in contents):
+        raise ValueError('unexpected HAL plugin')
+    voice.check(contents)
     return contents
 
 
 def verify(blob, stage, trusted):
     files = entries(blob)
+    if voice.EXECUTABLE in files:
+        voice.verify_original(files)
     manifests = {p.name: json.loads(p.read_bytes()) for p in stage.glob('*-trust.json')}
     assert set(manifests) == {f'{m}-trust.json' for m in ('audio', 'camera', 'turnip', 'userspace')}
     digests = {}
@@ -60,14 +68,14 @@ def verify(blob, stage, trusted):
     assert set(digests) == {Path(p).name for p in EXEC} | {'launchd.plist.sig'}
     assert sorted(digests.values()) == sorted(trusted)
     for name, data in files.items():
-        if not name.startswith('fw/'):
+        if not name.startswith(('fw/', voice.PREFIX)):
             assert data == (stage / name).read_bytes(), name
     # Preserve each complete signed bundle and the launchd cache
     # with its detached signature. Never run the packaged programs on the Mac.
     with tempfile.TemporaryDirectory() as scratch:
         base = Path(scratch)
         for key, data in files.items():
-            if key.startswith('fw/'):
+            if key.startswith(('fw/', voice.PREFIX)):
                 continue
             dst = base / key
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -88,7 +96,10 @@ def verify(blob, stage, trusted):
                                  capture_output=True, text=True, check=True).stderr.splitlines()
             assert 'CDHash=' + digests[name] in rec and 'Page size=4096' in rec, name
     jobs = plistlib.loads(files['xpc/launchd.plist'])['LaunchDaemons']
-    for service in ('fuxi.logdump', 'touch-state', 'wifi-dhcp'):
+    services = ['fuxi.logdump','touch-state','wifi-dhcp']
+    if 'local_ui' in manifests['userspace-trust.json']:
+        services.append('ui-probe')
+    for service in services:
         label = 'org.unixnu.' + service
         job = plistlib.loads(files[f'daemons/{label}.plist'])
         assert jobs[f'/System/Library/LaunchDaemons/{label}.plist'] == job
@@ -110,5 +121,31 @@ def verify(blob, stage, trusted):
     assert len([p for p in files if p.startswith('fw/adsp/')]) == 56
     assert len([p for p in files if p.startswith('fw/wifi/wcn7750/')]) == 16
     assert len([p for p in files if p.startswith('fw/bt/')]) == 3
-    return dict(files=len(files), bytes=len(blob), raw=sum(map(len, files.values())),
+    policy = {}
+    if 'ui-probe' in services:
+        probe = jobs['/System/Library/LaunchDaemons/org.unixnu.ui-probe.plist']
+        assert probe['UserName']=='mobile' and probe['ProcessType']=='Background' and 'KeepAlive' not in probe
+        assert probe['ProgramArguments']==['/usr/bin/ace6t-touch-state','--ui-probe']
+        assert 'ace6t-touch-state' in cfg
+        assert all(word in files['input-bin/ace6t-touch-state'] for word in
+                   (b'PLR icons v1', b'PLR LCS v1', b'--ui-probe'))
+        local_ui = b'FXUI v2 us=' in files['input-bin/fuxi-logdump']
+        if local_ui:
+            assert b'privacy=protected' not in files['input-bin/fuxi-logdump']
+            assert b'PLR uistat v2' in files['input-bin/fuxi-logdump']
+        icon_cpu = icon['EnvironmentVariables'].get('PLR_ICON_CPU') == '1'
+        assert all('PLR_ICON_CPU' not in (job.get('EnvironmentVariables') or {})
+                   for job in jobs.values() if job is not icon)
+        if icon_cpu:
+            assert b'PLR_ICON_CPU' in files['addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal']
+        policy = dict(local_ui=local_ui,icon_cpu=icon_cpu)
+        # Older archives have no Data-space producer. Refuse mixed versions
+        # or a claimed producer missing from the signed program.
+        markers = [s in files['input-bin/fuxi-logdump'] for s in
+                   (b'PLR fswatch v1 ', b'PLR fsbegin v1 ', b'PLR fsstat v1 ')]
+        if 'data_space_v1' in manifests['userspace-trust.json'] or any(markers):
+            assert all(m is local_ui for m in markers)
+            policy.update(data_space_v1=local_ui)
+        assert all(manifests['userspace-trust.json'][k] is v for k,v in policy.items())
+    return dict(**policy, files=len(files), bytes=len(blob), raw=sum(map(len, files.values())),
                 cdhashes=len(digests), processes=len(cfg), jobs=len(jobs))

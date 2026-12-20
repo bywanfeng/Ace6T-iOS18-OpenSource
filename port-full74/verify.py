@@ -148,7 +148,14 @@ assert gpu['rev']==read(port/'inputs.json')['plr_smp']['board']
 assert all(sha(root/'device/gpu'/n)==v for n,v in gpu['firmware'].items())
 assert all(sha(tree/'build/plr-touch/plr-a829'/n)==v for n,v in gpu['source'].items())
 assert {'_plr_gpu_start','_ace6t_a829_runtime_submit','_ace6t_a829_gpu_survey','_ace6t_a829_gmu_ddr'}<=syms
-assert {'__Z22ace6t_pmic_power_startv','_ace6t_adsp_probe','__Z20ace6t_wifi_net_startPKhj','_ace6t_audio_publish','_native_legacy_retired_frames','_native_ram_block_gpu_addon'}<=syms
+wifi_start='__Z20ace6t_wifi_net_startPKhjj'
+assert {'__Z22ace6t_pmic_power_startv','_ace6t_adsp_probe',wifi_start,'_ace6t_audio_publish','_native_legacy_retired_frames','_native_ram_block_gpu_addon'}<=syms
+# The WPSS probe now passes the negotiated scan capacity. Check the actual
+# caller and provider as well as the final kernel, excluding stale objects.
+for member,mode in [('Ace6tWifiProbe.o','-uj'),('Ace6tWifiNet.late.o','-gj')]:
+    symbols=cmd('nm',mode,tree/'build/plr-touch'/member).splitlines()
+    assert {s for s in symbols if s.startswith('__Z20ace6t_wifi_net_start')}=={wifi_start},member
+assert '__Z20ace6t_wifi_net_startPKhj' not in syms
 assert {'Ace6tA829Firmware.o','ArmSmmu4K.o','Ace6tA829GpuSurvey.o','Ace6tA829GmuDdr.o','Sm8750Scm.o','PlrA829.o'}<=set(archives['PlrTouch']['members'])
 assert any('plr_gpu_scale' in name for name in syms)
 assert {'_plr_battery_probe','_plr_backlight_probe','_plr_camera_probe'} <= syms

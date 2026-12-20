@@ -22,6 +22,9 @@ class IOWorkLoop;
 IOService *plr_touch_allocate(const plrtouch::Layout &);
 IOService *plr_button_allocate(void);
 bool plr_touch_publish_display(IOService *);
+// True means the workloop accepted the input. 'accepted' distinguishes an
+// actual successful HID submission from an unchanged sensor sample.
+bool plr_touch_publish_contacts(const plrtouch::Contacts &,bool &accepted);
 bool plr_touch_snapshot(IOService *, plrtouch::Stats *);
 void plr_touch_edge_diag(PlrEdgeDiag *);
 void ace6t_buttons_start(OSObject *owner, IOWorkLoop *loop, void (*sink)(void *, uint32_t));

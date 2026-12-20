@@ -1,0 +1,208 @@
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -261,7 +261,8 @@
+ }
+ static void plrMetalEvent(unsigned event) {
+     static unsigned seen;
+-    if (event > 6 || (__atomic_fetch_or(&seen, 1u << event, __ATOMIC_RELAXED) & (1u << event))) return;
++    static const bool local = bootArgSet("plr-ui-lag=1");
++    if (event > 6 || (!local && (__atomic_fetch_or(&seen, 1u << event, __ATOMIC_RELAXED) & (1u << event)))) return;
+     const char *name = getprogname();
+     unsigned role = 0;
+     const char *const roles[] = {"backboardd", "SpringBoard", "iconservicesagent", "Preferences", "cameracaptured"};
+@@ -275,7 +276,10 @@
+ #if !TARGET_OS_OSX
+     // Arbitrary problem text can contain application content or cache paths.
+     (void)port;
+-    (void)detail;
++    static const bool local = bootArgSet("plr-ui-lag=1");
++    if (local) {
++        os_log_error(OS_LOG_DEFAULT, "native-metal: failure %{public}s %{public}s", step, detail ?: "");
++    }
+     plrMetalEvent(!strcmp(step, "no-turnip") ? 1 : !strcmp(step, "no-device") ? 2 :
+                   !strcmp(step, "no-cachedir") ? 3 : !strcmp(step, "problem") ? 4 : 5);
+ #else
+@@ -943,6 +947,7 @@
+ #else
+     self = [super init];
+     if (!self || !port) return nil;
++    if (publish::bootArgSet("plr-ui-lag=1")) setenv("PLR_METAL_CLOCK", "1", 1);
+     if (publish::plrIconCpu(getprogname(), getenv("PLR_ICON_CPU"))) {
+         publish::plrMetalEvent(0);
+         return nil;
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -194,6 +194,29 @@
+ // Where the time goes on the CPU side of the bridge: pipeline, library and function creation (count, total and slowest, in microseconds), and the
+ // last commits with what each held and how long the GPU took (commit to completion).
+ static uint64_t nowUs() {return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;}
++// Diagnostic scopes measure entry-to-return wall time. They never imply a
++// hardware compilation, screen update or successful command buffer.
++static bool plrMetalClock() {
++ static const bool enabled=[] {
++  const char *flag=getenv("PLR_METAL_CLOCK");
++  return flag && !strcmp(flag,"1");
++ }();
++ return enabled;
++}
++struct PlrMetalScope {
++ unsigned stage;
++ uint64_t start;
++ explicit PlrMetalScope(unsigned s):stage(s),start(plrMetalClock()?nowUs():0) {}
++ ~PlrMetalScope() {
++  if (!start || stage>=8) return;
++  uint64_t end=nowUs(), elapsed=end>=start?end-start:0;
++  static std::atomic<unsigned> calls[8];
++  unsigned n=calls[stage].fetch_add(1,std::memory_order_relaxed)+1;
++   os_log(OS_LOG_DEFAULT,"PLR gputime v1 us=%{public}llu stage=%{public}u duration_us=%{public}llu n=%{public}u",
++          (unsigned long long)start,stage,(unsigned long long)elapsed,n);
++ }
++};
++
+ struct Timed {std::atomic<uint64_t> count{0},total{0},slowest{0};
+  void add(uint64_t began){const uint64_t took=nowUs()-began;count++;total+=took;uint64_t seen=slowest.load();while(took>seen && !slowest.compare_exchange_weak(seen,took)){}}};
+ static Timed gTimePipeline,gTimeLibrary,gTimeFunction,gTimeEncodeToCommit;
+@@ -392,7 +415,47 @@
+  TraceRec rec{};rec.type=22;rec.t0=nowUs();rec.t1=id;rec.a=stage;rec.b=argument;tracePush(rec);
+ }
+ static thread_local uint64_t tEncodeBatchId;
++// status 0 registered, 1 no transport, 2 no thread id, 3 transport
++// refused, 4 command creation on a non-CA thread (not a render binding).
++static void plrThreadStatus(unsigned role,unsigned status,uint64_t id,uint64_t now) {
++ static std::atomic<unsigned> calls[3];
++ unsigned n=calls[role-1].fetch_add(1,std::memory_order_relaxed)+1;
++ os_log(OS_LOG_DEFAULT,"PLR gputhread v1 us=%{public}llu role=%{public}u status=%{public}u tid=%{public}llu n=%{public}u",
++        (unsigned long long)now,role,status,(unsigned long long)id,n);
++}
++static void plrNotRenderThread() {
++ if (!plrMetalClock() || !nativeIsRenderServer()) return;
++ static thread_local uint64_t next;
++ uint64_t now=nowUs();
++ if (now<next) return;
++ next=now+5000000;
++ uint64_t id=0;
++ (void)pthread_threadid_np(nullptr,&id);
++ plrThreadStatus(1,4,id,now);
++}
+ static void traceThread(uint32_t role) {
++ if (plrMetalClock() && nativeIsRenderServer()) {
++  if (role<1 || role>3) return;
++  // The three real call sites can change threads. Retry only on their own
++  // thread and renew a successful registration after a worker handoff.
++  static thread_local uint64_t retry[3];
++  uint64_t now=nowUs();
++  if (now<retry[role-1]) return;
++  retry[role-1]=now+500000;
++  uint64_t id=0;
++  if (pthread_threadid_np(nullptr,&id) || !id) {
++   plrThreadStatus(role,2,0,now);
++   return;
++  }
++  auto transport=__atomic_load_n(&gFrameTransport,__ATOMIC_ACQUIRE);
++  if (!transport) { plrThreadStatus(role,1,id,now); return; }
++  NativeGpuTraceRecord rec{};
++  rec.event=GpuTraceThread; rec.value[0]=id; rec.value[1]=role;
++  const bool ok=transport(NativeGpuTraceMethod,&rec,sizeof(rec));
++  if (ok) retry[role-1]=now+5000000;
++  plrThreadStatus(role,ok?0:3,id,now);
++  return;
++ }
+  if(!diagOn() || !gpuTraceOn() || !gFrameTransport)return;
+  uint64_t tid=0;pthread_threadid_np(nullptr,&tid);
+  static std::atomic<uint64_t> seen[128];const uint64_t key=(tid<<2)|role;
+@@ -3163,6 +3226,7 @@
+    const uint32_t selfPort=m47_sync::OwnedWord::currentOwner();
+    for(;;) {
+     EncodeBatch *batch=t.queue.front();
++    if(plrMetalClock())traceThread(2);
+     t.queue.pop();
+     t.drainWord.setOwner(selfPort);
+     t.drainChange.changed();
+@@ -4642,7 +4706,7 @@
+ - (void)setResponsibleTaskIDs:(const void *)ids count:(NSUInteger)count {(void)ids;(void)count;}
+ - (instancetype)init {
+  if((self=[super init])){_schedulingDelivered=false;_scheduledHandlers=[NSMutableArray array];_completedHandlers=[NSMutableArray array];_surfaces=[NSMutableSet set];_resourceOwners=[NSMutableSet set];_handlers=dispatch_group_create();_schedulingHandlers=dispatch_group_create();}
+- if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}frontStage(traceNumber,0,1);}
++ if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}else plrNotRenderThread();frontStage(traceNumber,0,1);}
+  if(self && cpuProfOn()) {
+   _cpuProf.active=true;
+   _cpuProf.callerStartNs=cpuProfNowNs();
+@@ -5178,6 +5242,7 @@
+  frontStage(traceNumber,self.commitIndex,14);
+ }
+ - (void)commit {
++ PlrMetalScope plrElapsed(5);
+  MetalTimeScope mtlScope;
+  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
+  self.committed=YES;
+@@ -5282,6 +5347,7 @@
+  dispatch_async(queue,^{for(MTLCommandBufferHandler block in handlers)block((id<MTLCommandBuffer>)self);});
+ }
+ - (void)waitUntilCompleted {
++ PlrMetalScope plrElapsed(6);
+  if(!self.committed)return;
+  encodeDrain();
+  const uint64_t began=nowUs();
+@@ -5301,6 +5367,7 @@
+  gTimeWaitCompleted.add(began);
+ }
+ - (void)waitUntilScheduled {
++ PlrMetalScope plrElapsed(7);
+  if(!self.committed)return;
+  encodeDrain();
+  const uint64_t began=nowUs();
+@@ -6365,6 +6432,7 @@
+  [texture countUse];return (id<MTLTexture>)texture;
+ }
+ - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
++ PlrMetalScope plrElapsed(1);
+  const void *bytes=nullptr;size_t size=0;dispatch_data_t mapped=dispatch_data_create_map(data,&bytes,&size);
+  const uint64_t libraryBegan=nowUs();
+  NmbLibrary *handle=nmb_library_new(gDevice,bytes,size,false);gTimeLibrary.add(libraryBegan);
+@@ -6408,6 +6476,7 @@
+ }
+ - (id<MTLLibrary>)newDefaultLibrary {return [(id<MTLDevice>)self newDefaultLibraryWithBundle:[NSBundle mainBundle] error:nil];}
+ - (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options error:(NSError **)error {
++ PlrMetalScope plrElapsed(0);
+  if(!source){if(error)*error=nbError(@"no source");return nil;}
+  if(options && options.libraryType==MTLLibraryTypeDynamic) {
+   if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorUnsupported
+@@ -6487,6 +6556,7 @@
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
+                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
++ PlrMetalScope plrElapsed(2);
+  if(reflection)*reflection=nil;
+  if(![(id)function isKindOfClass:[NBFunction class]] || ![(NBFunction *)function handle]){if(error)*error=nbError(@"foreign function");return nil;}
+  const NmbPipelineOptions creation={(uint64_t)options,nullptr,0};
+@@ -6524,6 +6594,7 @@
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                        reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
++ PlrMetalScope plrElapsed(3);
+  if(reflection)*reflection=nil;
+  NmbComputePipelineDescriptor p={};std::vector<NmbFunction *> linked,privateLinked;
+  if(!computeDescriptor(d,&p,linked,privateLinked,error))return nil;
+@@ -6583,6 +6654,7 @@
+ }
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
++ PlrMetalScope plrElapsed(4);
+  if(reflection)*reflection=nil;
+  auto *p=new NBRenderDescriptor();
+  if(!renderDescriptor(d,p,error)) {
+@@ -6986,10 +7058,10 @@
+ #endif
+  gDevice=nativeIsRenderServer()?nmb_device_open_with_worker_start(loader,cache,renderWorkerStart):nmb_device_open(loader,cache);
+  if(loader){gLoaderPath=loader;strlcpy(gPhase1LoaderPath,loader,sizeof gPhase1LoaderPath);}
+- if(diagOn() && loader) {
+-  if(gpuTraceOn())if(void *library=dlopen(loader,RTLD_NOW|RTLD_NOLOAD))
+-   gFrameTransport=(bool (*)(uint32_t,const void *,uint32_t))dlsym(library,"tu_darwin_frame_diagnostic");
+-  nmb_gpu_diagnostic_hook(frameRuntime);
++ if(loader && (diagOn() || (plrMetalClock() && nativeIsRenderServer()))) {
++  if(gpuTraceOn() || (plrMetalClock() && nativeIsRenderServer()))if(void *library=dlopen(loader,RTLD_NOW|RTLD_NOLOAD))
++   __atomic_store_n(&gFrameTransport,(bool (*)(uint32_t,const void *,uint32_t))dlsym(library,"tu_darwin_frame_diagnostic"),__ATOMIC_RELEASE);
++  if(diagOn())nmb_gpu_diagnostic_hook(frameRuntime);
+  }
+  if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
+  if(loader) {

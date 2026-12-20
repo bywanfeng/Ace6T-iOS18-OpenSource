@@ -1,0 +1,141 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7715,6 +7715,125 @@
+ 		}
+ 	}
+ 	return 0;
++}
++
++/* 22G100 IPConfiguration attempts mkdir(leases, 0700), then retries all
++ * absolute prefixes on ENOENT. Avoid the read-only /var symlink's parent.
++ * Pre-create only the missing parent on the fresh verified RAM volume.
++ * configd remains responsible for the leases directory and its contents. */
++static int
++plr_dhcp_root_owned(vnode_t vp, vfs_context_t ctx, bool child)
++{
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_mode);
++	int err = vnode_getattr(vp, &va, ctx);
++	if (err) {
++		return err;
++	}
++	if (!VATTR_IS_SUPPORTED(&va, va_uid) || !VATTR_IS_SUPPORTED(&va, va_mode) ||
++	    va.va_uid != 0 || (va.va_mode & 0022) || (child && (va.va_mode & 0777) != 0700)) {
++		return EACCES;
++	}
++	return 0;
++}
++
++static int
++plr_seed_dhcp_parent(proc_t p, dev_t expected, unsigned *stage)
++{
++	static const char leaf[] = "dhcpclient";
++	vfs_context_t ctx = vfs_context_current();
++	if (!p || proc_getpid(p) != 1 || expected == NODEV || kauth_cred_getuid(vfs_context_ucred(ctx)) != 0) {
++		return EACCES;
++	}
++	vnode_t db = NULLVP, alias = NULLVP;
++	int err = vnode_lookup("/private/var/db", VNODE_LOOKUP_NOFOLLOW_ANY, &db, ctx);
++	if (err) {
++		return err;
++	}
++	*stage = 1;
++	err = vnode_vtype(db) == VDIR ? plr_check_volume(db, 2, expected) : ENOTDIR;
++	if (!err) {
++		err = plr_dhcp_root_owned(db, ctx, false);
++	}
++	if (!err) {
++		err = vnode_lookup("/var/db", 0, &alias, ctx);
++		if (!err) {
++			if (alias != db) {
++				err = EXDEV;
++			}
++			vnode_put(alias);
++		}
++	}
++	if (err) {
++		vnode_put(db);
++		return err;
++	}
++
++	/* Same non-compound namei/vn_create contract as create_exclave_dir.
++	 * The only creation target is one literal component relative to db. */
++	*stage = 2;
++	struct nameidata nd;
++	NDINIT(&nd, CREATE, OP_MKDIR, LOCKPARENT | WILLBEDIR | USEDVP | NOCROSSMOUNT,
++	    UIO_SYSSPACE, CAST_USER_ADDR_T(leaf), ctx);
++	nd.ni_flag |= NAMEI_NOFOLLOW_ANY | NAMEI_RESOLVE_BENEATH;
++	nd.ni_dvp = db;
++	err = namei(&nd);
++	if (err) {
++		vnode_put(db);
++		return err;
++	}
++	vnode_t parent = nd.ni_dvp;
++	vnode_t vp = nd.ni_vp;
++	nd.ni_cnd.cn_flags &= ~USEDVP;
++	if (parent != db || vnode_mountedhere(parent)) {
++		err = EXDEV;
++	} else if (vp != NULLVP) {
++		err = EEXIST;
++	} else {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_mode, 0700);
++		VATTR_SET(&va, va_type, VDIR);
++		*stage = 3;
++		err = vn_authorize_mkdir(parent, &nd.ni_cnd, &va, ctx, NULL);
++		if (!err) {
++			*stage = 4;
++			err = vn_create(parent, &vp, &nd, &va, 0, 0, NULL, ctx);
++			if (err == EKEEPLOOKING) {
++				/* Never follow a new component after this one create. */
++				err = EAGAIN;
++			} else if (!err && !vp) {
++				err = EIO;
++			} else if (!err && (vp == db || vnode_vtype(vp) != VDIR ||
++			    vnode_mount(vp) != vnode_mount(db))) {
++				err = EXDEV;
++			}
++		}
++		if (!err) {
++			int flags = (vp->v_name ? 0 : VNODE_UPDATE_NAME) |
++			    (vp->v_parent ? 0 : VNODE_UPDATE_PARENT);
++			if (flags) {
++				vnode_update_identity(vp, parent, nd.ni_cnd.cn_nameptr, nd.ni_cnd.cn_namelen,
++				    nd.ni_cnd.cn_hash, flags);
++			}
++		}
++	}
++	nameidone(&nd);
++	if (parent) {
++		vnode_put(parent);
++	}
++	if (!err) {
++		*stage = 5;
++		err = vnode_vtype(vp) == VDIR && vnode_mount(vp) == vnode_mount(db) ?
++		    plr_dhcp_root_owned(vp, ctx, true) : EXDEV;
++	}
++	if (vp) {
++		vnode_put(vp);
++	}
++	vnode_put(db);
++	return err;
+ }
+ 
+ /* Both files are new preferences on the verified RAM volume only.
+@@ -8580,6 +8699,12 @@
+ 		    same_build == 1) {
+ 			int seed_rc = plr_seed_same_build(p, dev[2], false);
+ 			printf("PLR Data seed=22G100 rc=%d\n", seed_rc);
++			unsigned int wifi_dhcp = 0;
++			if (!seed_rc && PE_parse_boot_argn("wd", &wifi_dhcp, sizeof(wifi_dhcp)) && wifi_dhcp == 1) {
++				unsigned int stage = 0;
++				int parent_rc = plr_seed_dhcp_parent(p, dev[2], &stage);
++				printf("PLR dhcpparent v1 stage=%u rc=%d\n", stage, parent_rc);
++			}
+ 			unsigned int awake = 0;
+ 			if (!seed_rc && PE_parse_boot_argn("plr-keep-awake", &awake, sizeof(awake)) && awake == 1) {
+ 				int display_rc = plr_seed_same_build(p, dev[2], true);

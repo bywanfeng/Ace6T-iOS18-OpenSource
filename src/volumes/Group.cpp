@@ -8,6 +8,8 @@
 #include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <IOKit/IOBSD.h>
 #include <libkern/c++/OSNumber.h>
+#include <kern/thread_call.h>
+#include <pexpert/pexpert.h>
 #include <sys/types.h>
 namespace plrgroup {
 namespace {
@@ -16,6 +18,33 @@ Gate once;
 // registry substitutions even when a replacement has the same UUID.
 IOService *pinned[Total]={};
 unsigned committed;
+// Same lifetime as the pinned Data provider. Keep the long-running sampler
+// off the display and USB workers. Never wait behind the I/O being timed.
+thread_call_t dataTimer;
+void dataDeadline() {
+    uint64_t deadline;
+    clock_interval_to_deadline(60,NSEC_PER_SEC,&deadline);
+    thread_call_enter_delayed(dataTimer,deadline);
+}
+void dataTick(thread_call_param_t,thread_call_param_t) {
+    static unsigned number;
+    plr_volatile_stats s{};
+    auto *disk=__atomic_load_n(&committed,__ATOMIC_ACQUIRE)
+        ? OSDynamicCast(PlrVolatileData,pinned[Data]) : nullptr;
+    bool ok=disk && disk->tryStats(s);
+    printf("PLR ramwatch v1 n=%u us=%llu ok=%u usedKiB=%llu poolKiB=%llu rd=%llu wr=%llu full=%llu alloc=%llu short=%llu\n",
+           ++number,plrDataUs(),unsigned(ok),s.usedBytes>>10,s.poolBytes>>10,
+           s.readOps,s.writeOps,s.spaceRefusals,s.allocRefusals,s.shortCopies);
+    if (ok) disk->packIdle();
+    dataDeadline();
+}
+void startDataWatch() {
+    int enabled=0;
+    if (!PE_parse_boot_argn("plr-ui-lag",&enabled,sizeof(enabled)) || enabled!=1) return;
+    dataTimer=thread_call_allocate_with_options(dataTick,nullptr,THREAD_CALL_PRIORITY_LOW,THREAD_CALL_OPTIONS_ONCE);
+    if (dataTimer) dataDeadline();
+    else printf("PLR ramwatch unavailable\n");
+}
 bool diskName(const char *s){
     if(!s || strncmp(s,"disk",4))return false;
     s+=4;
@@ -171,6 +200,7 @@ PlrGroupResult publish(IOService *parent,OSObject *owner,const Inventory *v){
                     pinned[i]=ops.device[i]; pinned[i]->retain();
                 }
                 __atomic_store_n(&committed,1u,__ATOMIC_RELEASE);
+                startDataWatch();
             }
             ops.dropLocalReferences();
         }else result={kIOReturnBadArgument,0x100u+static_cast<unsigned>(status),Total,0};

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+// Every memory range is virtual and pinned, mutually disjoint and distinct
+// from root images, descriptor buffers and kernel allocations. Caller enforces
+// this for physical aliases. Seed is immutable. Scratch is exclusively owned.
+enum class PlrDataLimit : unsigned { Full = 0, Sparse256MiB = 1, Sparse512MiB = 2 };
+enum class PlrDataPool : unsigned { Reserved = 0, Lazy16KiB = 1 };
+struct plr_data_range { uint8_t *p; size_t n; };
+struct plr_volatile_input {
+    const uint8_t *seed;
+    size_t seedBytes;
+    plr_data_range table;
+    plr_data_range pieces[64];
+    unsigned count;
+    PlrDataLimit limit;
+    PlrDataPool pool;
+};
+struct plr_volatile_stats {
+    uint64_t logical, cap, tableBytes, poolBytes, usedBytes;
+    uint64_t readOps, writeOps, spaceRefusals, allocRefusals, shortCopies;
+};
+namespace plrdata {
+constexpr size_t page = 4096, sector = 512, group = 16384;
+constexpr size_t MiB = 1024*1024, logical = size_t(2048)*MiB;
+constexpr size_t pointers = (logical/page)*sizeof(uint8_t*);
+constexpr size_t packedBytes = @SIZE@, nonzero = @PAGES@;
+static_assert(sizeof(void*) == 8 && pointers == 4*MiB, "64 bit kernel only");
+constexpr size_t capacity(PlrDataLimit mode) {
+    switch (mode) {
+    case PlrDataLimit::Full: return logical;
+    case PlrDataLimit::Sparse256MiB: return 256*MiB;
+    case PlrDataLimit::Sparse512MiB: return 512*MiB;
+    }
+    return 0;
+}
+constexpr size_t tableBytes(PlrDataLimit limit, PlrDataPool pool) {
+    const size_t cap = capacity(limit);
+    if (!cap) return 0;
+    if (pool == PlrDataPool::Reserved) return pointers;
+    // Full mode always requires pre-reservation. Lazy lookup follows page pointers.
+    if (pool == PlrDataPool::Lazy16KiB && limit != PlrDataLimit::Full)
+        return pointers + (cap/group)*sizeof(uint8_t*);
+    return 0;
+}
+constexpr uint8_t expectedUUID[16] = {
+    @UUID@
+};
+constexpr uint8_t expectedSHA[32] = {
+    @SHA@
+};
+}

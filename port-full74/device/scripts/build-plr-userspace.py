@@ -5,7 +5,7 @@
 Outputs:
   work/full74/addon-stage/input-bin/ace6t-touch-state
   work/full74/addon-stage/input-bin/ace6t-wifi-dhcp
-  work/full74/addon-stage/daemons/org.unixnu.{touch-state,wifi-dhcp}.plist
+  work/full74/addon-stage/daemons/org.unixnu.{touch-state,wifi-dhcp,ui-probe}.plist
   work/full74/addon-stage/xpc/launchd.plist{,.sig}
   work/full74/addon-stage/userspace-trust.json
   work/full74/addon-stage/input-bin/fuxi-logdump
@@ -14,6 +14,7 @@ Outputs:
   work/full74/addon-stage/audio-tunings/AID0 and wallpaper
 """
 import hashlib
+import os
 import json
 from pathlib import Path
 import plistlib
@@ -37,7 +38,7 @@ LOG_PROCESSES = (
     'MobilePhone', 'callservicesd', 'WirelessRadioManagerd', 'powerd', 'powerlogHelperd',
     'PerfPowerServicesExtended', 'PerfPowerServices', 'powerdatad', 'PowerUIAgent', 'batteryintelligenced', 'voicememod', 'VoiceMemos',
     'Compass', 'Measure', 'arkitd', 'arkitcore', 'posterboardd', 'corebrightnessd',
-    'assetsd', 'ReportCrash', 'runningboardd', 'audioclocksyncd', 'mediaplaybackd',
+    'assetsd', 'ReportCrash', 'ace6t-touch-state', 'runningboardd', 'audioclocksyncd', 'mediaplaybackd',
 )
 WALLPAPER = ('/Library/Wallpaper/Collections/iPhone-D73-D74.wallpaperCollection/Wallpapers/'
              '7600.Space_Black-D74.wallpaper/7600.DK_Background-430w-932h@3x~iphone.ca')
@@ -125,6 +126,88 @@ def stage_wallpaper():
     (dest / 'main.caml').write_bytes(caml.replace(old, b'src="Background.png"'))
 
 
+def make_logdump_source(local_ui=False) -> str:
+    """Adapt the pinned, read-only Nuwa source in memory before compiling it."""
+    upstream = NUWA / 'fuxi-logdump.m'
+    original = upstream.read_bytes()
+    if hashlib.sha256(original).hexdigest() != 'ce2b7378dc27575102c4c824924bd787adfc43aedcaa3dbd9cd2489793dbab4d':
+        raise ValueError('unreviewed logdump source')
+    # Keep Nuwa's rate limiter but include this board's audio/camera messages.
+    # Existing noise filters otherwise discard power history diagnostics.
+    log_source = original.decode('utf-8')
+    if local_ui:
+        # No shared filtering branch or global 60-line budget in this
+        # profile. Keep only the pinned stream types and startup code.
+        begin = log_source.index('static bool wanted(')
+        main = log_source.index('int main(void)', begin)
+        legacy = log_source.index('        if (!forPid || !resume || !formatted)', main)
+        names = (PKG / 'PlrUiTrace.h').read_text().split('plrUiNames[] = {',1)[1].split('};',1)[0]
+        allowed = re.findall(r'"([A-Za-z0-9_.-]+)"', names)
+        assert len(allowed) == len(LOG_PROCESSES) and set(allowed) == set(LOG_PROCESSES)
+        head = log_source[:log_source.index('static const char *const kDefaultProcesses[]')]
+        init = log_source[main:legacy].replace('        loadProcesses();', '')
+        init = (init[:init.index('        if (console >= 0)')] + '''
+        if (console < 0 || dup2(console,1) < 0 || dup2(console,2) < 0) return 1;
+        if (console > 2) close(console);
+''' + init[init.index('        setvbuf(stdout'):])
+        init = init[:init.index('        printf("FXLOG start:')]
+        return (head + '#include "PlrTestLog.inc"\n' + init +
+                '''        return plrLocalStream(forPid, resume, formatted,
+            ls ? (PlrFormat)dlsym(ls,"os_trace_copy_formatted_message") : NULL,
+            ls ? (PlrEventHandler)dlsym(ls,"os_activity_stream_set_event_handler") : NULL,
+            NSClassFromString(@"OSActivityEvent"));
+    }
+}
+''')
+    needle = '"fuxi-camera-hal",'
+    assert log_source.count(needle) == 1
+    log_source = log_source.replace(needle, needle + """
+        "plr-camera-hal", "Ace6t speaker", "Ace6tAudio", "PowerLog", "BatteryUsage",
+        "IMU", "CMDeviceMotion", "ARSession", "ARWorldTracking", "AVCaptureSession",
+        "SIMStatus", "UIM service", "Apple80211", "IO80211", "WiFiManager",
+        "PLR LCS v1 ", "PLR LCS v2 ", "PLR icons v1 ", "PLR graphic v1 ", "PLR metal v1 ",
+        "CoreBrightness", "IconServices", "iconservices", "Wallpaper", """)
+    log_source = log_source.replace('"IOPowerSources",','').replace('"com.apple.iokit.powerdxpc",','')
+    def replace_once(needle, replacement):
+        nonlocal log_source
+        if log_source.count(needle) != 1:
+            raise ValueError('logdump privacy hook does not match pinned source')
+        log_source = log_source.replace(needle, replacement)
+
+    replace_once('#include <time.h>', '#include <time.h>\n#include "PlrLogPrivacy.h"')
+    headers = '#include "PlrLcsMetric.h"\n#include "PlrIconMetric.h"\n#include "PlrGraphicMetric.h"\n'
+    replace_once('#include "PlrLogPrivacy.h"', headers + '#include "PlrLogPrivacy.h"')
+    # Never forward a path-derived name. Match a complete configured basename.
+    names = ', '.join(json.dumps(p) for p in LOG_PROCESSES)
+    replace_once('            char *text = formatted(', """
+            static const char *const allowed[] = { """ + names + """ };
+            const char *source = NULL;
+            for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; ++i) {
+                if (!strcmp(allowed[i], name)) { source = allowed[i]; break; }
+            }
+            if (!source || entry->pid <= 0 || entry->pid > 999999) return true;
+            char *text = formatted(""")
+    replace_once('            if (!noisy(text) && urgent(text)) {', """
+            const bool probe = !strcmp(source, "ace6t-touch-state");
+            if ((probe && !plr_lcs_metric(text) && !plr_icon_metric(text) && !plr_graphic_metric(text)) ||
+                (!strncmp(text, "PLR metal", 9) && !plr_metal_metric(source, text))) {
+                free(text);
+                return true;
+            }
+            const char *body = probe ? text : plrLogBody(source, text);
+            const bool cellular = plrCellularProcess(source);
+            const bool publish = !noisy(text) && (urgent(text) || cellular);
+            if (body != text) { free(text); text = NULL; }
+            if (publish) {""")
+    # Bound chatty telephony services inside the original 60-line global budget.
+    replace_once('static unsigned windowLines,', 'static unsigned cellularLines, windowLines,')
+    replace_once('windowStart = t; windowLines = 0;', 'windowStart = t; cellularLines = 0; windowLines = 0;')
+    replace_once('if (windowLines < 60u) {', '''if (windowLines < 60u && (!cellular || cellularLines < 4u)) {
+                    if (cellular) ++cellularLines;''')
+    replace_once('at, name, entry->pid, text);', 'at, source, entry->pid, body);')
+    return log_source
+
+
 def main() -> int:
     ios_sdk = read(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'])
     mac_sdk = read(['xcrun', '--sdk', 'macosx', '--show-sdk-path'])
@@ -141,8 +224,9 @@ def main() -> int:
     subprocess.run([
         'xcrun', 'clang', '-target', TRIPLE, '-isysroot', ios_sdk,
         '-Os', '-Wall', '-Wextra', '-Werror', '-fstack-protector-strong',
-        str(PKG / 'PlrTouchState.c'),
-        '-lobjc', '-framework', 'CoreFoundation', '-framework', 'IOKit',
+        '-fobjc-arc', str(PKG / 'PlrTouchState.c'), str(PKG / 'PlrLcsProbe.m'), str(PKG / 'PlrIconProbe.m'),
+        '-framework', 'Foundation', '-framework', 'CoreGraphics', '-framework', 'ImageIO',
+        '-framework', 'CoreFoundation', '-framework', 'IOKit',
         '-o', str(touch_bin),
     ], check=True)
     touch_bin.chmod(0o755)
@@ -154,18 +238,15 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         # Only adapt the temporary source. The pinned helper assumes en0
         # and stops after the first SCPreferences failure.
-        body = (ACE / 'package/Ace6tWifiConfig.c').read_text().split('int main(void) {')
-        assert len(body) == 2 and body[0].count('CFSTR("en0")') == 2
-        impl = body[0].replace('char service_id[128]) {', 'char service_id[128], CFStringRef station_name) {')
-        impl = impl.replace('CFSTR("en0")', 'station_name')
-        impl = impl.replace('SCPreferencesLock(prefs,true)', 'SCPreferencesLock(prefs,false)')
+        from plr_station import adapt_registration
+        impl = adapt_registration((ACE / 'package/Ace6tWifiConfig.c').read_bytes())
         (Path(tmp) / 'Ace6tWifiService.inc').write_text(impl)
         wifi_ent = Path(tmp) / 'wifi-ent.plist'
         wifi_ent.write_bytes(plistlib.dumps({'com.apple.private.security.no-container': True}))
         subprocess.run([
             'xcrun', 'clang', '-target', TRIPLE, '-isysroot', ios_sdk,
             '-O2', '-fstack-protector-strong',
-            '-I', tmp, '-Wall', '-Wextra', '-Werror', str(PKG / 'PlrWifiConfig.c'),
+            '-I', tmp, '-I', str(PKG), '-Wall', '-Wextra', '-Werror', str(PKG / 'PlrWifiConfig.c'),
             '-framework', 'CoreFoundation',
             '-o', str(wifi_bin),
         ], check=True)
@@ -174,22 +255,16 @@ def main() -> int:
         check_arm64e(wifi_bin)
 
     log_bin = input_bin / 'fuxi-logdump'
-    # Keep Nuwa's rate limiter but include this board's audio/camera messages.
-    # Existing noise filters otherwise discard power history diagnostics.
-    log_source = (NUWA / 'fuxi-logdump.m').read_text()
-    needle = '"fuxi-camera-hal",'
-    assert log_source.count(needle) == 1
-    log_source = log_source.replace(needle, needle + """
-        "plr-camera-hal", "Ace6t speaker", "Ace6tAudio", "PowerLog", "BatteryUsage",
-        "IMU", "CMDeviceMotion", "ARSession", "ARWorldTracking", "AVCaptureSession",
-        "SIMStatus", "UIM service", "Apple80211", "IO80211", "WiFiManager",
-        "CoreBrightness", "IconServices", "iconservices", "Wallpaper", """)
-    log_source = log_source.replace('"IOPowerSources",','').replace('"com.apple.iokit.powerdxpc",','')
+    local_ui = os.environ.get('PLR_LOCAL_DIAG', '0')
+    icon_cpu = os.environ.get('PLR_ICON_CPU', '0')
+    if local_ui not in ('0','1') or icon_cpu not in ('0','1'):
+        raise ValueError('PLR_LOCAL_DIAG and PLR_ICON_CPU must be 0 or 1')
+    log_source = make_logdump_source(local_ui == '1')
     log_label = 'org.unixnu.fuxi.logdump'
     subprocess.run([
         'xcrun', 'clang', '-target', TRIPLE, '-isysroot', ios_sdk,
         '-O2', '-g0', '-fobjc-arc', '-fstack-protector-strong', '-framework', 'Foundation',
-        '-x', 'objective-c', '-', '-o', str(log_bin),
+        '-I', str(PKG), '-x', 'objective-c', '-', '-o', str(log_bin),
     ], input=log_source, text=True, check=True)
     log_bin.chmod(0o755)
     with tempfile.TemporaryDirectory() as tmp:
@@ -201,6 +276,11 @@ def main() -> int:
         ), True)))
         log_hash = sign_4k(log_bin, log_label, ent)
     check_arm64e(log_bin)
+    if local_ui == '1':
+        log_bytes = log_bin.read_bytes()
+        assert b'FXUI v2 us=' in log_bytes and b'privacy=protected' not in log_bytes
+        assert all(p.encode()+b'\0' in log_bytes for p in LOG_PROCESSES)
+        assert all(s in log_bytes for s in (b'PLR fswatch v1 ',b'PLR fsbegin v1 ',b'PLR fsstat v1 ',b'/private/var\0'))
     log_config = STAGE / 'etc/logdump/processes.txt'
     log_config.parent.mkdir(parents=True, exist_ok=True)
     assert 0 < len(set(LOG_PROCESSES)) == len(LOG_PROCESSES) <= 64
@@ -210,14 +290,28 @@ def main() -> int:
     log_plist = daemons / (log_label + '.plist')
     log_plist.write_bytes(plistlib.dumps(dict(
         Label=log_label, ProgramArguments=['/usr/bin/fuxi-logdump'],
-        RunAtLoad=True, KeepAlive={'SuccessfulExit': False}, ThrottleInterval=15,
+        # Mirror the stock 22G100 logd lifetime while the local capture
+        # is running. The OS may still reclaim a job under memory pressure.
+        RunAtLoad=True, KeepAlive=True, EnablePressuredExit=False, EnableTransactions=False,
+        ThrottleInterval=15,
     )))
 
     # 3. Stage LaunchDaemon plists
     touch_plist = daemons / 'org.unixnu.touch-state.plist'
     wifi_plist = daemons / 'org.unixnu.wifi-dhcp.plist'
     shutil.copyfile(ACE / 'package/Ace6tTouchState.plist', touch_plist)
-    shutil.copyfile(ACE / 'package/Ace6tWifiConfig.plist', wifi_plist)
+    # R62: long-idle reaping removed the DHCP helper before association.
+    # Keep the observer available across link changes, with bounded restarts.
+    wifi_job = plistlib.loads((ACE / 'package/Ace6tWifiConfig.plist').read_bytes())
+    assert wifi_job['ProgramArguments'] == ['/usr/bin/ace6t-wifi-dhcp']
+    wifi_job.update(KeepAlive=True, EnablePressuredExit=False, ThrottleInterval=30)
+    wifi_plist.write_bytes(plistlib.dumps(wifi_job))
+
+    ui_plist = daemons / 'org.unixnu.ui-probe.plist'
+    ui_plist.write_bytes(plistlib.dumps(dict(
+        Label='org.unixnu.ui-probe', ProgramArguments=['/usr/bin/ace6t-touch-state', '--ui-probe'],
+        RunAtLoad=True, ProcessType='Background', UserName='mobile',
+    )))
 
     # 4. Merge into iOS 18.6.2 (22G100) /System/Library/xpc/launchd.plist and detach-sign
     stock_raw = read_stock_launchd_plist()
@@ -225,7 +319,7 @@ def main() -> int:
     merged = plistlib.loads(stock_raw)
     jobs = merged['LaunchDaemons']
     added = []
-    for p in (touch_plist, wifi_plist, log_plist):
+    for p in (touch_plist, wifi_plist, log_plist, ui_plist):
         job = plistlib.loads(p.read_bytes())
         assert job['Label'].startswith('org.unixnu.'), p
         key = '/System/Library/LaunchDaemons/' + p.name
@@ -240,6 +334,8 @@ def main() -> int:
         FORCE_SOFTWARE_RENDERER='0', CI_ENABLE_METAL_GPU='0',
         CI_ENABLE_METAL_DAG='0', CI_ENABLE_FUNCTION_STITCHING='0',
     )
+    if icon_cpu == '1':
+        jobs[icon]['EnvironmentVariables']['PLR_ICON_CPU'] = '1'
     cache_plist = xpc_dir / 'launchd.plist'
     cache_sig = xpc_dir / 'launchd.plist.sig'
     cache_plist.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_XML, sort_keys=False))
@@ -271,6 +367,9 @@ def main() -> int:
             'launchd.plist.sig': cache_cdhash,
             'fuxi-logdump': log_hash,
         },
+        'local_ui': local_ui == '1',
+        'data_space_v1': local_ui == '1',
+        'icon_cpu': icon_cpu == '1',
         'launchd_cache': {
             'source_sha256': hashlib.sha256(stock_raw).hexdigest(),
             'output_sha256': sha256(cache_plist),

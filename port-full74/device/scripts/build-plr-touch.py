@@ -46,7 +46,7 @@ assert '_PE_current_console' in output('nm','-uj',bridge).splitlines()
 live_calls=output('nm','-uj',live).splitlines()
 assert all(any(n in sym for sym in live_calls) for n in ('publishPanel','offerFrame'))
 surface=a.compile(kit/'PlrSurface.cpp')
-for part in ('Context','Program','Streams','Live'):
+for part in ('Context','Program','Streams','Live','Audit','TableMemory','Mmio'):
     a.compile(smmu/('ArmSmmu4K'+part+'.c'))
 (a.out/'ArmSmmu4K.LICENSE').write_bytes((smmu/'LICENSE').read_bytes())
 a.compile(kit/'PlrGpiDma.cpp')

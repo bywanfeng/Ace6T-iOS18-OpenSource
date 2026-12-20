@@ -1,0 +1,10 @@
+[package]
+name = "plr-postflight"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "plr-postflight"
+license = "BSD-2-Clause-Patent"
+[dependencies]
+sha2 = "=0.10.9"
+serde_json = "=1.0.157"

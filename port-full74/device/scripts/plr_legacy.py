@@ -2,6 +2,34 @@
 from plr_build import *
 import struct
 
+def instrument_swipes(text):
+    """Observe only successful synchronous surface copies, never blank swaps."""
+    def once(before, after):
+        nonlocal text
+        if text.count(before) != 1:
+            raise ValueError('unexpected 22G100 swap path at ' + before.splitlines()[0])
+        text = text.replace(before, after, 1)
+    anchor='extern "C" void native_legacy_retirement_observed(IOService *);'
+    once(anchor, anchor + '''
+extern "C" unsigned plr_swipe_token(void);
+extern "C" void plr_swipe_retired(unsigned,uint64_t,uint64_t,uint64_t);''')
+    anchor='        IOReturn status=plrpanel::submitLegacyCpu(getProvider(),bootMapping,surface);'
+    once(anchor, '''        const uint64_t swipeValidated=validatedMachAt(request);
+        const unsigned swipePrevious=plr_swipe_token();
+''' + anchor)
+    once('''        finishTransfer(request,true,mach_absolute_time());
+    }
+    void finishGpuSwap''',
+         '''        finishTransfer(request,true,mach_absolute_time(),swipeValidated,swipePrevious);
+    }
+    void finishGpuSwap''')
+    once('void finishTransfer(const OriginalLegacySwapRequest *request,bool force=false,uint64_t confirmedTime=0) {',
+         'void finishTransfer(const OriginalLegacySwapRequest *request,bool force=false,uint64_t confirmedTime=0,uint64_t swipeValidated=0,unsigned swipePrevious=0) {')
+    anchor='        if(!retireSwap(request,force,confirmedTime))return;'
+    once(anchor, anchor + '''
+        if(swipeValidated)plr_swipe_retired(swipePrevious,swipeValidated,confirmedTime,mach_absolute_time());''')
+    return text
+
 def prepare_legacy(a,abi):
     assert len(abi['slots'])==368 and int(abi['collection_slide'],16)==0
     assert int(abi['instance_size'],16)==0x19c0 and abi['request']['surfaces']==2632
@@ -22,6 +50,8 @@ def prepare_legacy(a,abi):
     assert sha(patch)=='1aaf6a2dcbb6ce46c214ebdbb41accb887bf1cc796bfa83f776b31a8dfc0d532'
     src.write_bytes(sp.check_output(['patch','-s','-o','-','-i',str(patch),str(original)]))
     assert sha(src)=='69822be73aadcdb549747ec982de985fa022d4c02e02edb77ccba42b384ff6f2'
+    src.write_text(instrument_swipes(src.read_text()))
+    assert sha(src)=='c748824c241a1051243cd5e280919bd567dbbfce4a510927dc625cf47c146974'
     a.includes.append(gop)
     original_object=a.compile(src,late=True)
     boot=a.compile(kit/'PlrLegacyStart.cpp')

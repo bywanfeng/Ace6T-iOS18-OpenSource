@@ -1,0 +1,417 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -950,6 +950,7 @@
+ 
+ /* Keep a stable symbol for a touch provider built with or without the probe. */
+ void plr_ui_activity(void);
++bool plr_ui_gpu_thread(unsigned, uint64_t);
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+ #include <kern/clock.h>
+ #include <kern/thread_call.h>
+@@ -1114,10 +1115,48 @@
+ 	int pid;
+ 	uint64_t tid;
+ 	struct plr_ui_history history;
+-} plr_ui_slots[3];
++} plr_ui_slots[6];
+ static thread_call_t plr_ui_call;
+ static uint64_t plr_ui_last, plr_ui_first, plr_ui_tail;
+ static unsigned plr_ui_initialized;
++
++extern void plr_ui_wait_drain(void);
++extern void plr_swipe_poll(uint64_t) __attribute__((weak_import));
++bool plr_ui_window_active(uint64_t);
++bool
++plr_ui_window_active(uint64_t now)
++{
++	uint64_t touch = __atomic_load_n(&plr_ui_last, __ATOMIC_ACQUIRE);
++	return touch && now >= touch && now - touch <= plr_ui_tail;
++}
++
++/* Any accepted touch during a wait, or a wait beginning in its tail. */
++bool plr_ui_window_overlaps(uint64_t, uint64_t);
++bool
++plr_ui_window_overlaps(uint64_t start, uint64_t end)
++{
++	uint64_t touch = __atomic_load_n(&plr_ui_last, __ATOMIC_ACQUIRE);
++	return touch && start <= end && touch <= end && (touch >= start || start - touch <= plr_ui_tail);
++}
++
++/* The Metal front end identifies its own role. Trust only the actual caller
++ * in the exec-tracked compositor, never a supplied process/thread identity. */
++bool
++plr_ui_gpu_thread(unsigned role, uint64_t tid)
++{
++	if (role < 1 || role > 3 || !__atomic_load_n(&plr_ui_call, __ATOMIC_ACQUIRE) ||
++	    !tid || thread_tid(current_thread()) != tid) {
++		return false;
++	}
++	int pid = proc_getpid(current_proc());
++	if (pid <= 0 || pid != __atomic_load_n(&plr_ui_slots[2].pid, __ATOMIC_ACQUIRE)) {
++		return false;
++	}
++	unsigned slot = 2u + role;
++	__atomic_store_n(&plr_ui_slots[slot].pid, pid, __ATOMIC_RELAXED);
++	__atomic_store_n(&plr_ui_slots[slot].tid, tid, __ATOMIC_RELEASE);
++	return true;
++}
+ 
+ static uint64_t
+ plr_ui_ms(uint64_t ticks)
+@@ -1192,14 +1231,20 @@
+ 	bool starting = active && !previous;
+ 	bool ending = !active && previous;
+ 	uint64_t event = plr_ui_ms(starting && first <= touch ? first : touch);
+-	for (unsigned slot = 0; slot < 3; slot++) {
++	plr_ui_wait_drain();
++	if (plr_swipe_poll) {
++		plr_swipe_poll(now);
++	}
++	for (unsigned slot = 0; slot < 6; slot++) {
+ 		uint64_t tid = __atomic_load_n(&plr_ui_slots[slot].tid, __ATOMIC_ACQUIRE);
+ 		int pid = __atomic_load_n(&plr_ui_slots[slot].pid, __ATOMIC_RELAXED);
+ 		struct plr_ui_history *h = &plr_ui_slots[slot].history;
+ 		struct plr_ui_point p = {0};
+ 		if (plr_ui_fetch(pid, tid, &p) &&
+ 		    tid == __atomic_load_n(&plr_ui_slots[slot].tid, __ATOMIC_ACQUIRE)) {
+-			plr_ui_ipc_fetch(slot, tid, &p.ipc);
++			if (slot < 3) {
++				plr_ui_ipc_fetch(slot, tid, &p.ipc);
++			}
+ 			plr_ui_ingest(h, slot, tid, &p, event, starting, active, ending);
+ 		} else {
+ 			*h = (struct plr_ui_history){0};
+@@ -1224,6 +1269,9 @@
+ 		slot = 1;
+ 	} else if (!strcmp(name, "backboardd")) {
+ 		slot = 2;
++		for (unsigned i = 3; i < 6; i++) {
++			__atomic_store_n(&plr_ui_slots[i].tid, 0, __ATOMIC_RELEASE);
++		}
+ 	} else {
+ 		return;
+ 	}
+@@ -1245,6 +1293,13 @@
+ 	}
+ }
+ #else
++bool
++plr_ui_gpu_thread(unsigned role, uint64_t tid)
++{
++	(void)role;
++	(void)tid;
++	return false;
++}
+ void
+ plr_ui_activity(void)
+ {
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -386,16 +386,20 @@
+ 
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+ /* Exact exec main TIDs, published only by the opt-in sampler. Count two
+- * synchronous receive shapes, not arbitrary run-loop port receives. No
+- * messages or ports are inspected. Timer brackets include receive setup
++ * synchronous receive shapes, not arbitrary run-loop port receives. The
++ * only peer is the existing locked sync-send destination. No extra right
++ * lookup and no message or port name is recorded. Timer brackets include receive setup
+  * and results/copyout, not the earlier send. A continuation means the
+  * receive yielded. A long elapsed time alone does not prove a slow peer. */
+ struct plr_ui_ipc_slot {
+ 	uint64_t tid, start, total, peak;
+-	uint32_t busy, lost, seen, serial, kind, sync, reply, block, err;
++	uint32_t busy, lost, seen, serial, kind, sync, reply, block, err, peer;
+ };
+ static struct plr_ui_ipc_slot plr_ui_ipc_slots[3];
+ static unsigned plr_ui_ipc_enabled;
++extern void plr_ui_wait_begin(unsigned, unsigned, uint64_t, uint64_t);
++extern void plr_ui_wait_hold(unsigned, unsigned, uint64_t, uint64_t, uint64_t, unsigned);
++extern void plr_ui_wait_end(unsigned, unsigned, uint64_t, uint64_t, uint64_t, unsigned, unsigned);
+ 
+ static inline struct plr_ui_ipc_slot *
+ plr_ui_ipc_find(uint64_t tid)
+@@ -446,10 +450,32 @@
+ 		return false;
+ 	}
+ 	s->serial = __atomic_load_n(&s->lost, __ATOMIC_RELAXED);
+-	s->start = mach_absolute_time();
++	uint64_t start = mach_absolute_time();
++	s->start = start;
+ 	s->kind = kind;
++	s->peer = 0;
+ 	__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++	plr_ui_wait_begin((unsigned)(s - plr_ui_ipc_slots), kind, tid, start);
+ 	return true;
++}
++
++/* The port belongs to the existing sync-wait translation and is locked
++ * here. No logging, extra lookup, allocation or wait under that lock. */
++static inline void
++plr_ui_ipc_peer(ipc_port_t port)
++{
++	if (!__atomic_load_n(&plr_ui_ipc_enabled, __ATOMIC_RELAXED)) {
++		return;
++	}
++	uint64_t tid = thread_tid(current_thread());
++	struct plr_ui_ipc_slot *s = plr_ui_ipc_find(tid);
++	if (s && !__atomic_exchange_n(&s->busy, 1u, __ATOMIC_ACQUIRE)) {
++		if (__atomic_load_n(&s->tid, __ATOMIC_RELAXED) == tid && s->start && s->kind == 1) {
++			pid_t pid = ipc_port_get_receiver_task_locked(port, NULL);
++			s->peer = pid > 0 ? (unsigned)pid : 0;
++		}
++		__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++	}
+ }
+ 
+ static inline void
+@@ -463,6 +489,8 @@
+ 	if (!s || !plr_ui_ipc_claim(s, tid)) {
+ 		return;
+ 	}
++	uint64_t trace_start = 0, trace_end = 0;
++	unsigned trace_kind = 0, slot = (unsigned)(s - plr_ui_ipc_slots), peer = s->peer;
+ 	if (s->start && s->serial == __atomic_load_n(&s->lost, __ATOMIC_RELAXED)) {
+ 		uint64_t now = mach_absolute_time();
+ 		if (now >= s->start) {
+@@ -474,11 +502,17 @@
+ 			s->sync += s->kind == 1;
+ 			s->reply += s->kind == 2;
+ 			s->block += continuation;
++			trace_start = s->start;
++			trace_end = now;
++			trace_kind = s->kind;
+ 			s->err += result != MACH_MSG_SUCCESS;
+ 		}
+ 	}
+ 	s->start = 0;
+ 	__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++	if (trace_start) {
++		plr_ui_wait_end(slot, trace_kind, tid, trace_start, trace_end, peer, continuation ? 2 : 3);
++	}
+ }
+ 
+ /* Called by the serial sampler only. A generation change discards prior
+@@ -513,7 +547,12 @@
+ 	s->seen = loss;
+ 	s->sync = s->reply = s->block = s->err = 0;
+ 	s->total = s->peak = 0;
++	uint64_t start = out[6], stamp = start ? mach_absolute_time() : 0;
++	unsigned peer = s->peer, kind = s->kind;
+ 	__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++	if (start) {
++		plr_ui_wait_hold(slot, kind, tid, start, stamp, peer);
++	}
+ }
+ #endif
+ 
+@@ -1233,6 +1272,9 @@
+ 
+ 	kr = ipc_port_translate_send(current_space(), dest_name_port, &dest_port);
+ 	if (kr == KERN_SUCCESS) {
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++		plr_ui_ipc_peer(dest_port);
++#endif
+ 		ip_reference(dest_port);
+ 		ip_mq_unlock(dest_port);
+ 
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1082,6 +1082,197 @@
+ 	return pc;
+ }
+ 
++/* Snapshots belong only to the current caller, outside IPC locks. A blocked
++ * sender never needs to run for the independent timer to report its wait.
++ * Pending means still in the receive at the sample, not a condemned peer. */
++extern bool plr_ui_window_active(uint64_t);
++extern bool plr_ui_window_overlaps(uint64_t, uint64_t);
++void plr_ui_wait_begin(unsigned, unsigned, uint64_t, uint64_t);
++void plr_ui_wait_hold(unsigned, unsigned, uint64_t, uint64_t, uint64_t, unsigned);
++void plr_ui_wait_end(unsigned, unsigned, uint64_t, uint64_t, uint64_t, unsigned, unsigned);
++void plr_ui_wait_drain(void);
++struct plr_ui_wait_record {
++	uint64_t start, tid, wait_us;
++	uintptr_t pc, lr, base, bt[4];
++	unsigned slide, kind, frames, err, pid, peer, phase;
++};
++struct plr_ui_wait_cell {
++	struct plr_ui_wait_record event;
++	unsigned state;
++};
++enum { PLR_UI_WAIT_N = 8 };
++static struct {
++	struct plr_ui_wait_cell begin;
++	struct plr_ui_wait_cell done[PLR_UI_WAIT_N];
++	uint64_t reported_start, reported_tid, reported_us;
++	unsigned lost;
++} plr_ui_wait_slots[3];
++
++static uint64_t
++plr_ui_wait_us(uint64_t ticks)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(ticks, &ns);
++	return ns / 1000;
++}
++
++static bool
++plr_ui_wait_worthy(uint64_t start, uint64_t end)
++{
++	return start && end > start && plr_ui_wait_us(end - start) >= 16000 &&
++	       plr_ui_window_overlaps(start, end);
++}
++
++static void
++plr_ui_wait_current(struct plr_ui_wait_record *out, bool stack)
++{
++	out->pid = (unsigned)proc_selfpid();
++	out->err = EAGAIN;
++	if (!ml_get_interrupts_enabled() || get_preemption_level() || vm_fault_get_disabled()) {
++		return;
++	}
++	task_t task = current_task();
++	vm_map_t map = task->map;
++	arm_saved_state_t *ss = find_user_regs(current_thread());
++	if (!ss || !is_saved_state64(ss) || !map || current_map() != map || vm_kernel_map_is_kernel(map)) {
++		return;
++	}
++	out->pc = plr_sb_user_pc(map, (uintptr_t)get_saved_state_pc(ss));
++	out->base = plr_sb_user_pc(map, (uintptr_t)task->mach_header_vm_address);
++	out->slide = task->task_shared_region_slide;
++	uintptr_t lr = (uintptr_t)get_saved_state_lr(ss);
++#if defined(HAS_APPLE_PAC)
++	lr = (uintptr_t)ptrauth_strip((void *)lr, ptrauth_key_return_address);
++#endif
++	out->lr = plr_sb_user_pc(map, lr);
++	if (!stack || !out->pc) {
++		return;
++	}
++	struct backtrace_user_info info = BTUINFO_INIT;
++	vm_fault_disable();
++	unsigned count = backtrace_user(out->bt, 4, NULL, &info);
++	vm_fault_enable();
++	out->err = (unsigned)info.btui_error & 255u;
++	while (out->frames < count && out->frames < 4 && plr_sb_user_pc(map, out->bt[out->frames])) {
++		out->frames++;
++	}
++	if (out->frames != count) {
++		out->err = EFAULT;
++	}
++	for (unsigned i = out->frames; i < 4; i++) {
++		out->bt[i] = 0;
++	}
++}
++
++static bool
++plr_ui_wait_claim(struct plr_ui_wait_cell *cell, unsigned state)
++{
++	return __atomic_compare_exchange_n(&cell->state, &state, 1u, false,
++	           __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
++}
++
++/* No heap, no blocking synchronization, no user memory access in the sampler.
++ * A pre-existing idle receive can still be linked by its entry PC and LR. */
++void
++plr_ui_wait_begin(unsigned slot, unsigned kind, uint64_t tid, uint64_t start)
++{
++	if (slot >= 3 || !tid || !start) {
++		return;
++	}
++	struct plr_ui_wait_record snap = { .start = start, .tid = tid, .kind = kind, .phase = 1 };
++	plr_ui_wait_current(&snap, plr_ui_window_active(start));
++	struct plr_ui_wait_cell *cell = &plr_ui_wait_slots[slot].begin;
++	if (plr_ui_wait_claim(cell, 0)) {
++		cell->event = snap;
++		__atomic_store_n(&cell->state, 0u, __ATOMIC_RELEASE);
++	} else {
++		__atomic_fetch_add(&plr_ui_wait_slots[slot].lost, 1u, __ATOMIC_RELAXED);
++	}
++}
++
++static void
++plr_ui_wait_emit(unsigned i, const struct plr_ui_wait_record *e)
++{
++	uint64_t start_us = plr_ui_wait_us(e->start);
++	printf("PLR uiedge v1 slot=%u kind=%u us=%llu wait_us=%llu pid=%u tid=%llu peer=%u phase=%u\n",
++	    i, e->kind, start_us, e->wait_us, e->pid, e->tid, e->peer, e->phase);
++	printf("PLR %s v1 slot=%u kind=%u us=%llu wait_us=%llu pc=%lx lr=%lx base=%lx slide=%x "
++	    "frames=%u err=%u bt=%lx,%lx,%lx,%lx\n", e->phase == 1 ? "uistall" : "uiwait", i, e->kind,
++	    start_us, e->wait_us, e->pc, e->lr, e->base, e->slide, e->frames, e->err,
++	    e->bt[0], e->bt[1], e->bt[2], e->bt[3]);
++}
++
++/* Called only on the single serial timer, after releasing the IPC observation
++ * slot. Keep tracking an overlap even after the 2 s fast sampling tail. */
++void
++plr_ui_wait_hold(unsigned slot, unsigned kind, uint64_t tid, uint64_t start, uint64_t end, unsigned peer)
++{
++	if (slot >= 3 || !tid || !plr_ui_wait_worthy(start, end)) {
++		return;
++	}
++	uint64_t us = plr_ui_wait_us(end - start);
++	if (plr_ui_wait_slots[slot].reported_start == start && plr_ui_wait_slots[slot].reported_tid == tid &&
++	    us < plr_ui_wait_slots[slot].reported_us + 1000000) {
++		return;
++	}
++	struct plr_ui_wait_cell *cell = &plr_ui_wait_slots[slot].begin;
++	if (!plr_ui_wait_claim(cell, 0)) {
++		return;
++	}
++	struct plr_ui_wait_record e = cell->event;
++	__atomic_store_n(&cell->state, 0u, __ATOMIC_RELEASE);
++	if (e.tid != tid || e.start != start || e.kind != kind) {
++		return;
++	}
++	e.wait_us = us;
++	e.peer = peer;
++	plr_ui_wait_slots[slot].reported_start = start;
++	plr_ui_wait_slots[slot].reported_tid = tid;
++	plr_ui_wait_slots[slot].reported_us = us;
++	plr_ui_wait_emit(slot, &e);
++}
++
++void
++plr_ui_wait_end(unsigned slot, unsigned kind, uint64_t tid, uint64_t start, uint64_t end,
++    unsigned peer, unsigned phase)
++{
++	if (slot >= 3 || !tid || !plr_ui_wait_worthy(start, end)) {
++		return;
++	}
++	for (unsigned j = 0; j < PLR_UI_WAIT_N; j++) {
++		struct plr_ui_wait_cell *cell = &plr_ui_wait_slots[slot].done[j];
++		if (plr_ui_wait_claim(cell, 0)) {
++			cell->event = (struct plr_ui_wait_record){
++				.start = start, .wait_us = plr_ui_wait_us(end - start),
++				.kind = kind, .tid = tid, .peer = peer, .phase = phase,
++			};
++			plr_ui_wait_current(&cell->event, true);
++			__atomic_store_n(&cell->state, 2u, __ATOMIC_RELEASE);
++			return;
++		}
++	}
++	__atomic_fetch_add(&plr_ui_wait_slots[slot].lost, 1u, __ATOMIC_RELAXED);
++}
++
++void
++plr_ui_wait_drain(void)
++{
++	for (unsigned i = 0; i < 3; i++) {
++		for (unsigned j = 0; j < PLR_UI_WAIT_N; j++) {
++			struct plr_ui_wait_cell *cell = &plr_ui_wait_slots[i].done[j];
++			if (plr_ui_wait_claim(cell, 2)) {
++				struct plr_ui_wait_record e = cell->event;
++				__atomic_store_n(&cell->state, 0u, __ATOMIC_RELEASE);
++				plr_ui_wait_emit(i, &e);
++			}
++		}
++		unsigned lost = __atomic_exchange_n(&plr_ui_wait_slots[i].lost, 0u, __ATOMIC_RELAXED);
++		if (lost) {
++			printf("PLR uiwaitloss v1 slot=%u lost=%u\n", i, lost);
++		}
++	}
++}
++
+ /* The first generic exit stack can be hours older than a reattached console.
+  * Keep sampling across respawns, independently of the SIGABRT replay slots. */
+ static void

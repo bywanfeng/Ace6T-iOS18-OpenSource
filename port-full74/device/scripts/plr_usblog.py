@@ -40,6 +40,19 @@ def build_log(a):
     source=source.replace('ml_static_vtop(', 'ml_vtophys(').replace('if ((base &','if (!base || (base &')
     # Keep native __DATA below the first retained AppleARMPlatform allocation.
     source=source.replace('usb_log_bytes[SOC_USB_LOG_BUFFER_BYTES]','usb_log_bytes[16u * 1024u]')
+    # Keep the pinned character formatting helpers. PlrUsbLog.c owns both
+    # drain and notice placement, including when the CPU FIFO stays busy.
+    for old in ('soc_usb_buffer_write(', 'soc_usb_buffer_drain('):
+        assert source.count(old)==1 and old not in part(625,857)
+    source=source.replace('soc_usb_buffer_write(', 'plr_backlog_append(')
+    for first,after in [('static size_t backlog_sink(', 'static char *append_text('),
+                        ('/* Small in-band accounting records', 'static void fail(')]:
+        assert source.count(first)==source.count(after)==1
+        source=source[:source.index(first)]+source[source.index(after):]
+    assert 'soc_usb_buffer_drain(' not in source and 'loss_notice_owned(' not in source
+    # Keep the real marker strings intact for the final image audit. Otherwise
+    # clang lowers the small copies to immediate stores and split literals.
+    source=source.replace('static char *append_text(', 'static __attribute__((noinline)) char *append_text(')
     # Unlike the early boot path, late io_map may sleep. All mappings and
     # translations run on the pinned worker with interrupts enabled.
     init=(part(625,635).replace('int qcom_usb_debug_init(', 'static int plr_init_owned(')

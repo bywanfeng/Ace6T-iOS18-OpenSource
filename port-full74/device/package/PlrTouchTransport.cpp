@@ -16,6 +16,9 @@
 #include <libkern/c++/OSSerialize.h>
 #include <libkern/c++/OSUnserialize.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
+#include <kern/sched_prim.h>
+extern "C" unsigned plr_last_hid(uint64_t cutoff,uint64_t *us);
 #include <mach/kmod.h>
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" unsigned plr_frame_progress(unsigned *);
@@ -70,6 +73,140 @@ static void reportTouch(IOService *hid,unsigned rawId,uint16_t rawX,uint16_t raw
     OSSafeReleaseNULL(debug);
     OSSafeReleaseNULL(client);
 }
+// Worker-local only. Poll a real GPIO at absolute deadlines, never synthesize
+// a sensor report or coalesce any physical packet. Protocol delays stay intact.
+struct TouchPoll {
+    struct Series {
+        uint64_t peak=0;
+        unsigned total=0,bins[7]{};
+        void add(uint64_t elapsed){
+            const unsigned i=elapsed<1000?0:elapsed<2000?1:elapsed<4000?2:
+                             elapsed<8000?3:elapsed<16000?4:elapsed<34000?5:6;
+            ++bins[i]; ++total;
+            if(elapsed>peak)peak=elapsed;
+        }
+    } stats[5]{};
+    unsigned batch=0,fast=0,reads=0,accepted=0,errors=0,skipped=0,unpaired=0;
+    uint64_t first=0,last=0,readPeak=0,dispatchPeak=0;
+    uint64_t previousAttn=0,previousHidUs=0;
+    unsigned previousSeq=0,slowSeq=0;
+    uint64_t slowAttn=0,slowRead=0,slowHid=0;
+    uint64_t step=0,slot=0,expires=0;
+    static uint64_t us(uint64_t ticks){
+        uint64_t ns=0;
+        absolutetime_to_nanoseconds(ticks,&ns);
+        return ns/1000;
+    }
+    void configure(){
+        nanoseconds_to_absolutetime(1000000ULL,&step);
+        if(step<4 || step>UINT64_MAX/16)step=0;
+    }
+    void resetClock(){slot=expires=0;}
+    void sample(uint64_t start,uint64_t read,uint64_t end,int rc,bool ok,bool sent,bool held){
+        if(!reads)first=start;
+        last=end;
+        ++reads;
+        const bool valid=rc==1 && ok;
+        const bool timed=start && start<=read && read<=end;
+        if(rc<0 || (rc==1 && !ok))++errors;
+        if(valid && sent)++accepted;
+        if(timed){
+            if(read-start>readPeak)readPeak=read-start;
+            if(rc==1 && end-read>dispatchPeak)dispatchPeak=end-read;
+            stats[2].add(us(read-start));
+        }
+        if(valid && timed){
+            if(previousAttn && previousAttn<=start)stats[0].add(us(start-previousAttn));
+            previousAttn=held?start:0;
+            if(sent){
+                uint64_t stamp=0;
+                const unsigned seq=plr_last_hid(end,&stamp);
+                // The accepted HID timestamp is recorded in the workloop.
+                // The later synchronous return bounds it, never replaces it.
+                const uint64_t a=us(start),b=us(read);
+                if(seq && seq!=previousSeq && stamp>=b && stamp<=us(end)){
+                    if(previousSeq && seq==previousSeq+1u && stamp>=previousHidUs)
+                        stats[1].add(stamp-previousHidUs);
+                    if(!slowSeq || stamp-a>stats[3].peak){
+                        slowSeq=seq;slowAttn=a;slowRead=b;slowHid=stamp;
+                    }
+                    stats[3].add(stamp-a);
+                    previousSeq=seq;
+                    previousHidUs=stamp;
+                }else{
+                    ++unpaired;
+                    previousSeq=0;
+                }
+            }
+            if(!held)previousSeq=0;
+        }else if(rc || !timed){
+            if(valid && sent)++unpaired;
+            previousSeq=0;
+            previousAttn=0;
+        }
+        // Only changed, delivered reports with contacts renew this 8 ms tail.
+        if(!valid || !sent || !held || !timed || !step || start>UINT64_MAX-8*step){
+            resetClock();
+            return;
+        }
+        if(!slot || start<slot || start>expires)slot=start;
+        expires=start+8*step;
+    }
+    uint64_t deadline(uint64_t now){
+        if(!slot || now<slot || now>=expires){
+            if(slot && now>=expires)skipped+=unsigned((expires-slot)/step);
+            resetClock();
+            return 0;
+        }
+        // O(1) skip past missed slots and leave >= 1/4 step to sleep. Never
+        // replay multiple overdue transfers or add processing time per period.
+        const uint64_t advance=(now-slot+(step+3)/4+step-1)/step;
+        const uint64_t remaining=(expires-slot)/step;
+        if(advance>remaining){
+            skipped+=unsigned(remaining);
+            resetClock();
+            return 0;
+        }
+        skipped+=unsigned(advance-1);
+        slot+=advance*step;
+        ++fast;
+        return slot;
+    }
+    void pause(unsigned fallbackMS){
+        const uint64_t due=slot?deadline(mach_absolute_time()):0;
+        if(due){
+            // The sole worker sleeps outside HID and SPI critical sections.
+            if(assert_wait_deadline((event_t)&slot,THREAD_UNINT,due)==THREAD_WAITING)
+                thread_block(THREAD_CONTINUE_NULL);
+            const uint64_t woke=mach_absolute_time();
+            if(woke>=due){
+                stats[4].add(us(woke-due));
+                return;
+            }
+            resetClock();
+        }
+        IOSleep(fallbackMS);
+    }
+    void report(){
+        if(!reads)return;
+        // Deferred until the existing idle-after-lift report. No hot-path I/O.
+        ++batch;
+        IOLog("PLR touchio v1 first_us=%llu last_us=%llu reads=%u accepted=%u errors=%u fast=%u read_peak_us=%llu dispatch_peak_us=%llu\n",
+              us(first),us(last),reads,accepted,errors,fast,us(readPeak),us(dispatchPeak));
+        for(unsigned kind=0;kind<5;kind++){
+            const auto &s=stats[kind];
+            const auto &b=s.bins;
+            IOLog("PLR touchstat v1 n=%u kind=%u total=%u bins=%u,%u,%u,%u,%u,%u,%u peak_us=%llu\n",
+                  batch,kind,s.total,b[0],b[1],b[2],b[3],b[4],b[5],b[6],s.peak);
+        }
+        IOLog("PLR touchmark v1 n=%u hid=%u attn_us=%llu read_us=%llu hid_us=%llu skipped=%u unpaired=%u\n",
+              batch,slowSeq,slowAttn,slowRead,slowHid,skipped,unpaired);
+        const auto period=step;
+        const unsigned previous=batch;
+        *this={};
+        step=period;batch=previous;
+    }
+};
 int read_packet(void *ctx,uint8_t *data,size_t size){
     uint8_t dummy[S3910_PAYLOAD_MAX+7];
     if(!size || size>sizeof(dummy))return GENI_ERR_PARAM;
@@ -235,6 +372,8 @@ class PlrTouchTransport final: public IOService {
             IOLog("PLR S3910 HID started\n");
             bool published=false,contact=false,pollError=false;
             bool touching=false;
+            TouchPoll poll{};
+            poll.configure();
             unsigned idlePolls=0,reports=0;
             unsigned retry=0;
             unsigned rawId=0;
@@ -252,12 +391,18 @@ class PlrTouchTransport final: public IOService {
                     continue;
                 }
                 if(!bus.asserted(bus.owner)){
-                    if(idlePolls && !--idlePolls)reportTouch(hid,rawId,rawX,rawY);
-                    IOSleep(4);
+                    if(idlePolls && !--idlePolls){
+                        reportTouch(hid,rawId,rawX,rawY);
+                        poll.report();
+                    }
+                    poll.pause(4);
                     continue;
                 }
+                const uint64_t start=mach_absolute_time(); // first observed asserted ATTN
                 s3910_frame frame{};
+                bool ok=false,accepted=false;
                 int rc=s3910_poll(&controller,&frame);
+                const uint64_t read=mach_absolute_time();
                 if(rc<0){
                     if(!pollError)IOLog("PLR S3910 first poll error=%d stage=%s\n",rc,
                                         controller.stage?controller.stage:"none");
@@ -274,7 +419,7 @@ class PlrTouchTransport final: public IOService {
                                           c.count,rawId,rawX,rawY);
                     }
                     contact|=c.count!=0;
-                    bool ok=ace6t_publish_physical_touch(c.count,c.xs,c.ys,c.ids);
+                    ok=plr_touch_publish_contacts(c,accepted);
                     if(c.count)idlePolls=0;
                     else if(touching && ok){
                         if(reports<24 || (reports%16)==0)idlePolls=16;
@@ -282,7 +427,8 @@ class PlrTouchTransport final: public IOService {
                     }
                     touching=c.count!=0;
                 }
-                IOSleep(2);
+                poll.sample(start,read,mach_absolute_time(),rc,ok,accepted,touching);
+                poll.pause(2);
             }
             hid->stop(this);
         } else IOLog("PLR S3910 HID start failed attached=%u\n",unsigned(attached));

@@ -4,13 +4,22 @@ from selected import (qualify,connected,Handset,NONCE,OUT,IMAGE,SHA,REFERENCE,TA
 import struct,serve,bootlog,portlog
 import time,sys
 
+def diagnostic_text(value,serial,local):
+    """Keep multiline output and undecodable bytes in matched local diagnostics."""
+    if isinstance(value,bytes):
+        value=value.decode('utf8','surrogateescape' if local else 'replace')
+    if local: return value
+    if serial: value=value.replace(serial,'[redacted]')
+    return value[:400]
+
 def run(submit=False,previous=None):
     if not submit:
         qualify()
         serve.prepare()
         return
     if (OUT/'submitted.json').exists():raise RuntimeError('already submitted')
-    import bootresult
+    import bootresult,xnuusb
+    local=xnuusb.local_ui_profile(OUT)
     log=OUT/('roundtrip-'+dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.json')
     state=dict(image=SHA,requested_nonce=NONCE,events=[],log=log.name,phase='qualify',
                partition_writes_requested=False,usb_backend='LIBUSB',mode='boot-and-serve')
@@ -31,9 +40,7 @@ def run(submit=False,previous=None):
         note('phase',name)
     serial=None
     def clean(value):
-        if isinstance(value,bytes):value=value.decode('utf8','replace')
-        if serial:value=value.replace(serial,'[redacted]')
-        return value[:400]
+        return diagnostic_text(value,serial,local)
     try:
         phase('qualify')
         state['kernel']=qualify()['kernel']
@@ -58,7 +65,7 @@ def run(submit=False,previous=None):
             phone.adb('reboot','bootloader')
         phase('fastboot-boot')
         write_new(OUT/'submitted.json',dict(state,when=now()))
-        rc,v=call('fastboot','-s',serial,'boot',str(IMAGE),timeout=100)
+        rc,v=call('fastboot','-s',serial,'boot',str(IMAGE),timeout=100,preserve_output=local)
         note('temporary_boot',dict(rc=rc,response=clean(v)))
         if rc:
             note('failure',dict(phase=state['phase'],rc=rc,response=clean(v)))
@@ -75,7 +82,6 @@ def run(submit=False,previous=None):
             note('failure',dict(phase=state['phase'],message='missing verified PLR18END'))
             raise SystemExit(4)
         phase('xnu-cdc')
-        import xnuusb
         def capture(record):
             # Live refreshes belong to xnu-usb.json. Avoid repeatedly expanding the event log.
             prior=state['events'][-1]

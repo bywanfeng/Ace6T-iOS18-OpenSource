@@ -34,9 +34,8 @@ objs=()
 for f in "${src[@]}"; do
   name=$(basename "$f")
   obj="$o/${name%.*}.obj"
-  common=(-I"$md/Include" -I"$md/Include/AArch64" -I"$o" --target=aarch64-unknown-windows)
-  if [[ "$obj" -nt "$f" && "$obj" -nt "$d/config.py" && "$obj" -nt "$d/build.sh" ]]; then :
-  elif [[ "$f" == *.S ]]; then
+  common=(-MMD -MF "$obj.d" -I"$md/Include" -I"$md/Include/AArch64" -I"$o" --target=aarch64-unknown-windows)
+  if [[ "$f" == *.S ]]; then
     clang "${common[@]}" -include "$o/AsmDefs.h" -c "$f" -o "$obj"
   else
     clang "${common[@]}" -include "$o/Fixed.h" -ffreestanding -fno-builtin -fshort-wchar \

@@ -650,7 +650,7 @@ index 121685b..cf7172b 100644
                  ((reason & 0xff) << 16) | ((maxRxFrames > 255 ? 255 : maxRxFrames) << 24);
 -            values[SecureResult] = visited | (unique << 16) | ((mgmtEvents > 255 ? 255 : mgmtEvents) << 24);
 +            values[SecureResult] = (visited & 0xffffu) | (unique << 16) | ((mgmtEvents > 255 ? 255 : mgmtEvents) << 24);
-+            if (scanId == 0xa001 || result)
++            if ((scanId == 0xa001 && last == 2) || result)
 +                IOLog("Ace6t WPSS passive visited=%x permitted=%x reason=%u result=%d\n", visited,
 +                    __atomic_load_n(&userJoinAllowedMask, __ATOMIC_RELAXED), reason, result);
              publish(values, 41, result);

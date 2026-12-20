@@ -1,6 +1,12 @@
 """Read-only evidence extraction. A USB receipt, exec or frame cannot prove a desktop."""
-import bisect, datetime, functools, hashlib, json, re, sys
+import bisect, datetime, functools, hashlib, json, os, re, stat, sys
+from collections import deque
 from pathlib import Path
+import io, runpy
+
+# Keep isolated historical copies usable without requiring sys.path changes.
+_trap_path=Path(__file__).with_name('plrtrap.py')
+_trap=runpy.run_path(str(_trap_path)) if _trap_path.is_file() else None
 
 FIRST=b'PLR FIRST panic(cpu'
 BARE=re.compile(rb'(?<!PLR FIRST )panic\(cpu [0-9]+ caller ')
@@ -202,13 +208,66 @@ def service_trace(data):
         springboard=springboard_trace(history,data),exit_stacks=list(exit_traces(data)),
         unresponsive_queues={m[1].decode():dict(offset=m.start(),queue=m[2].decode('utf8','replace').strip()) for m in QUEUE.finditer(data)})
 
+_FORMAT = re.compile(rb'FX(?:LOG|UI)')
+_FORMATTED_LINE = re.compile(rb'FX(?:LOG|UI)[^\n]*')
+
+def _without_messages(data):
+    # Projection only. Keep every byte offset in the original file. A clipped
+    # header still introduces user text, even if its frame cannot be decoded.
+    if b'FX' not in data:return data
+    return _FORMATTED_LINE.sub(lambda m:b' '*len(m[0]),data)
+
 def panic_positions(data,overlap=0):
+    data=_without_messages(data)
     first=data.find(FIRST)
     # A previous FIRST prefix may have slid out of the overlap, leaving
     # only "panic(cpu ... caller " there. Never relabel that as a raw panic.
     raw=next((m for m in BARE.finditer(data) if m.end()>overlap),None)
     if first>=0:yield 'first',first
     if raw:yield 'raw',raw.start()
+
+class PanicStream:
+    """CDC chunk observer for the unfiltered profile, yielding absolute offsets.
+
+    Remain inside an FXUI/FXLOG message until LF, regardless of the size of
+    that message or which read contains the marker text. Do not buffer it.
+    """
+    def __init__(self):
+        self.offset=0
+        self.tail=b''
+        self.blocked=False
+        self.seen=set()
+
+    def feed(self,data):
+        start=0
+        out=[]
+        while start<len(data) and len(self.seen)<2:
+            stop=data.find(b'\n',start)
+            end=len(data) if stop<0 else stop
+            if not self.blocked:
+                old=len(self.tail)
+                span=self.tail+data[start:end]
+                if m:=_FORMAT.search(span):
+                    span=span[:m.start()]
+                    self.blocked=True
+                if b'panic(cpu' in span:
+                    for source,at in panic_positions(span,old):
+                        if source not in self.seen:
+                            self.seen.add(source)
+                            out.append((source,self.offset+start-old+at))
+                self.tail=b'' if self.blocked else span[-96:]
+            if stop<0:break
+            self.tail=b''
+            self.blocked=False
+            start=stop+1
+        self.offset+=len(data)
+        return out
+
+    def finish(self):
+        # feed also inspects an unterminated final panic immediately.
+        self.tail=b''
+        self.blocked=False
+        return []
 
 SCAN=re.compile(rb'PLR scan F(\d{1,10}) us=(\d{1,20}) active=([0246]) intf1=(\d{1,10}) intf2=(\d{1,10})\r?\n')
 def display_rates(data):
@@ -231,18 +290,28 @@ def display_rates(data):
     return windows
 
 GAUGE=re.compile(rb'PLR battery n=(\d{1,10}) soc=(100|[1-9]?\d) mV=(\d{1,5}) mA=(-?\d{1,5}) '
-                 rb'dK=\d{1,5} remaining=\d{1,5} full=\d{1,5} flags=[\da-fA-F]{1,4}(?=\r?\n)')
+                 rb'dK=\d{1,5} remaining=\d{1,5} full=\d{1,5} flags=[\da-fA-F]{1,4}'
+                 rb'(?: ext=([01]) chg=([01]) pmic=([01])/(\d{1,10})/(\d{1,10})mV/(\d{1,10})mA '
+                 rb'ncc=(\d{1,10}) rawext=(-1|[01]))?(?=\r?\n)')
 POWER_REQUEST=re.compile(rb'request_power_change fId \d+ second_external \d+ powerstate (\d+) fdisplaytype 0(?=\r?\n)')
-def power_trace(data):
+def _gauges(result,data,start):
     # Only a completed gauge log follows updateStatus and first registration.
     # A prior sample can be stale after a failed read. Keep both offsets.
-    result={}
     for m in GAUGE.finditer(data):
-        n,soc,mv,ma=map(int,m.groups())
-        result['last_sample']=dict(offset=m.start(),sample=n,soc=soc,mv=mv,ma=ma)
+        n,soc,mv,ma=map(int,m.groups()[:4])
+        row=dict(offset=start+m.start(),sample=n,soc=soc,mv=mv,ma=ma)
+        if m[5] is not None:
+            names=('external','charging','pmic_valid','charge_status','pmic_mv','pmic_ma','ncc','raw_external')
+            row.update(zip(names,map(int,m.groups()[4:])))
+        result['last_sample']=row
+        result['sample_lines']=result.get('sample_lines',0)+1
     for m in re.finditer(rb'PLR battery (?!n=)[^\r\n]{1,96}(?=\r?\n)',data):
         key='polling' if m[0].startswith(b'PLR battery polling=') else 'last_error'
-        result[key]=dict(offset=m.start(),line=m[0].decode('ascii','replace'))
+        result[key]=dict(offset=start+m.start(),line=m[0].decode('ascii','replace'))
+
+def power_trace(data):
+    result={}
+    _gauges(result,data,0)
     for m in POWER_REQUEST.finditer(data):
         result['display_request']=dict(offset=m.start(),state=int(m[1]))
         if int(m[1])==0:result['last_off_request']=m.start()
@@ -254,9 +323,201 @@ def power_trace(data):
             b'watchdogd_process_replies returning after processing 8 replies (8 pings sent)',start,end)
     return result
 
+_SMALL=4*1024*1024
+_CHUNK=256*1024
+_LINE=4096
+_LONG_LINE=re.compile(rb'(?m)^[^\n]{4097}')
+_RECENT=1024*1024
+_MAX_RECORDS=4096
+_RELEVANT=re.compile(rb'PLR(?:110)? |hello, launchd|Early boot complete|SoftwareAES|watchdog|'
+                     rb'crashing service|checkin with service|unresponsive dispatch queue|request_power_change|QCOM USB|'
+                     rb'^ +(?:PC |[0-9a-f]{8,16}|0 )')
+_USB_LOSS=re.compile(rb'QCOM USB (?:LOSS|DRAIN)[^\r\n]{0,160}')
+_MILESTONE_PATTERNS={k:re.compile(p) for k,p in MILESTONES.items()}
+_OFFSET_FIELDS={'offset','task_offset','exec_offset','exit_offset','first_reply','last_reply',
+                'first_action','last_action','last_off_request'}
+
+def _watch(services,m,at):
+    name=(m[1] or m[2]).decode()
+    service=services.setdefault(name,dict(actions=0))
+    if m[1]:
+        service.setdefault('first_action',at)
+        service.update(actions=service['actions']+1,last_action=at)
+    else:
+        service.setdefault('first_reply',at)
+        service['last_reply']=at
+
+def _panic(source,offset,head):
+    head=_without_messages(head)
+    head=re.split(rb'\r?\n(?:Debugger message:|PLR FIRST |panic\(cpu )',head,maxsplit=1)[0]
+    record=dict(offset=offset,text=head.decode('utf8','replace').rstrip())
+    if match:=WD_HEAD.match(head):
+        record['watchdog_service']=match[1].decode()
+        record['induced_crashes']=int(match[2])
+        details=re.split(rb'\r?\nservice: ',head[match.end():],maxsplit=1)[0]
+        if queue:=re.search(rb'unresponsive dispatch queue\(s\): ([^\r\n]{1,160})',details):
+            record['queue_text']=queue[1].decode('utf8','replace').strip()
+    return record
+
+class _Projection:
+    """Bounded view of a long capture. The on-disk stream is never edited.
+
+    Keep full-stream milestones, panic offsets and watchdog counts independently
+    of recent details. Never join two PC lines across an omitted record.
+    """
+    def __init__(self):
+        self.records=deque()
+        self.traps=_trap['TrapObserver']() if _trap else None
+        self.offsets={}
+        self.need=dict(_MILESTONE_PATTERNS)
+        self.services={}
+        self.latest={}
+        self.error=None
+        self.usb_loss=None
+        self.gauges={}
+        self.last={}
+        self.panics={}
+        self.tail=''
+        self.used=self.evicted=self.long=self.service_drops=0
+
+    def keep(self,start,record):
+        if not record or record.startswith((b'FXLOG',b'FXUI')):return
+        if self.traps:self.traps.feed(record,offset=start,damaged=not record.endswith(b'\n'))
+        # Truncated interleaving on the kernel console. Preserve any kernel
+        # prefix and exclude the rest from every diagnostic matcher.
+        record=_without_messages(record)
+        if line:=record.rstrip(b'\r\n '):
+            self.tail=line[-512:].split(b'\r')[-1].decode('utf-8','replace')
+        if not _RELEVANT.search(record):return
+        if b'PLR battery ' in record:_gauges(self.gauges,record,start)
+        if self.need:
+            for key,p in tuple(self.need.items()):
+                if m:=p.search(record):
+                    self.offsets[key]=start+m.start()
+                    del self.need[key]
+        if not self.error and (m:=EARLY_ERROR.search(record)):
+            self.error=dict(offset=start+m.start(),line=m[0].decode('utf8','replace'))
+        for m in _USB_LOSS.finditer(record):
+            self.usb_loss=dict(offset=start+m.start(),line=m[0].decode('utf8','replace'))
+        for m in WATCH.finditer(record):
+            name=(m[1] or m[2]).decode()
+            if name not in self.services and name not in MONITORED and len(self.services)>=256:
+                self.service_drops+=1
+                continue
+            _watch(self.services,m,start+m.start())
+        for m in ACTION.finditer(record):
+            if m[1]==b'exec' and m[3].decode() in TRACK:self.latest[m[3].decode()]=start+m.start()
+        for m in LAST.finditer(record):
+            text=m[0].decode('utf8','replace')
+            self.last[text.split()[1]]=dict(offset=start+m.start(),line=text)
+        # Machine-only R60 counters have their own full-stream aggregator.
+        # They must not evict the legacy stack and lifecycle context.
+        if record.startswith((b'PLR uilag ',b'PLR uiipc ',b'PLR uistat ',b'PLR gpuwait ',
+                              b'PLR gap ',b'PLR gapstat ',b'PLR swipe ',b'PLR present ')):return
+        self.records.append((start,record))
+        self.used+=len(record)
+        while self.used>_RECENT or len(self.records)>_MAX_RECORDS:
+            self.used-=len(self.records.popleft()[1])
+            self.evicted+=1
+
+    def scan(self,f,size):
+        observer=PanicStream()
+        start=offset=0
+        carry=b''
+        dropping=False
+        while offset<size:
+            chunk=f.read(min(_CHUNK,size-offset))
+            if not chunk:raise OSError('short XNU capture')
+            self.panics.update(observer.feed(chunk))
+            pos=0
+            while pos<len(chunk):
+                stop=chunk.find(b'\n',pos)
+                end=stop+1 if stop>=0 else len(chunk)
+                if not dropping:
+                    if len(carry)+end-pos<=_LINE:
+                        carry+=chunk[pos:end]
+                    else:
+                        if self.traps:
+                            self.traps.feed((carry+chunk[pos:end])[:256],offset=start,damaged=True)
+                        self.long+=1
+                        dropping=True
+                        carry=b''
+                if stop>=0:
+                    if not dropping:self.keep(start,carry)
+                    start=offset+end
+                    carry=b''
+                    dropping=False
+                pos=end
+            offset+=len(chunk)
+        if carry:self.keep(start,carry)
+        self.panics.update(observer.finish())
+
+    def report(self,f,size):
+        starts=[]
+        shifts=[]
+        projection=bytearray()
+        prev=None
+        for start,record in self.records:
+            if prev is None or prev!=start:
+                if prev is not None:projection.extend(b'#\n')
+                starts.append(len(projection))
+                shifts.append(start-len(projection))
+            projection.extend(record)
+            prev=start+len(record)
+        def absolute(value):
+            return value+shifts[bisect.bisect_right(starts,value)-1]
+        # Rebuild nested dictionaries without mutating shared latest_exec/run
+        # objects twice, even if the same offsets occur in multiple summaries.
+        def translate(obj):
+            if isinstance(obj,list):return [translate(v) for v in obj]
+            if not isinstance(obj,dict):return obj
+            return {k:absolute(v) if k in _OFFSET_FIELDS and type(v) is int else translate(v)
+                    for k,v in obj.items()}
+        result=translate(_inspect_bytes(bytes(projection)))
+        if self.traps:result['springboard_traps']=self.traps.report()
+        result.update(bytes=size,tail=self.tail,first_offsets=self.offsets,last=self.last,latest_exec=self.latest)
+        if self.error:result['first_component_error']=self.error
+        if self.usb_loss:result['usb_loss_record']=self.usb_loss
+        if self.gauges:result.setdefault('power',{}).update(self.gauges)
+        for key in ('raw_panic','first_panic','accelerator_received_before_backboardd','up_seen_after_down'):
+            result.pop(key,None)
+        for source,offset in self.panics.items():
+            f.seek(offset)
+            head=f.read(min(size-offset,521 if source=='first' else 511))
+            result[source+'_panic']=_panic(source,offset,head)
+        result['projection']=dict(retained_records=len(self.records),evicted_records=self.evicted,
+                                  oversized_records=self.long,watchdog_records_over_limit=self.service_drops,
+                                  scope='bounded_recent_details_with_streaming_milestones_watchdog_panic')
+        return _assess(result,self.services)
+
 def inspect_xnu(path):
     if not path.exists():return {'bytes':0}
-    data=path.read_bytes()
+    if not stat.S_ISREG(path.lstat().st_mode):raise ValueError('expected a regular XNU capture')
+    with path.open('rb') as f:
+        size=os.fstat(f.fileno()).st_size
+        if size<=_SMALL:
+            data=f.read(size)
+            if len(data)!=size:raise OSError('short XNU capture')
+            # Keep the complete legacy representation for normal short runs.
+            # Bound the number of materialized events even for dense inputs.
+            if (data.count(b'PLR ')<=_MAX_RECORDS and data.count(b'watchdog')<=_MAX_RECORDS
+                and data.count(b'crashing service')<=_MAX_RECORDS and not _LONG_LINE.search(data)):
+                result=_inspect_bytes(_without_messages(data))
+                if _trap:
+                    observer=_trap['TrapObserver']()
+                    start=0
+                    for line in io.BytesIO(data):
+                        observer.feed(line,offset=start,damaged=not line.endswith(b'\n'))
+                        start+=len(line)
+                    result['springboard_traps']=observer.report()
+                return result
+            del data
+            f.seek(0)
+        view=_Projection()
+        view.scan(f,size)
+        return view.report(f,size)
+
+def _inspect_bytes(data):
     offsets={k:m.start() for k,pat in MILESTONES.items() if (m:=re.search(pat,data))}
     result=dict(bytes=len(data),first_offsets=offsets)
     if power:=power_trace(data):result['power']=power
@@ -272,27 +533,15 @@ def inspect_xnu(path):
                         for m in CSREAD.finditer(data)]
     if m:=EARLY_ERROR.search(data):
         result['first_component_error']=dict(offset=m.start(),line=m[0].decode('utf8','replace'))
-    if 'accelerator' in offsets and 'backboardd_exec' in offsets:
-        result['accelerator_received_before_backboardd']=offsets['accelerator']<offsets['backboardd_exec']
-    if 'down' in offsets:
-        result['up_seen_after_down']=offsets.get('up',-1)>offsets['down']
     # Preserve the last line even if the device stopped without a newline.
     tail=data.rstrip(b'\r\n')[-512:]
     result['tail']=tail.replace(b'\r',b'\n').split(b'\n')[-1].decode('utf-8','replace')
-    for loss in re.finditer(rb'QCOM USB (?:LOSS|DRAIN)[^\r\n]{0,160}',data):
+    for loss in _USB_LOSS.finditer(data):
         result['usb_loss_record']=dict(offset=loss.start(),line=loss[0].decode('utf8','replace'))
     # Keep both forms. The direct message can arrive after a different raw panic.
     for source,offset in panic_positions(data):
         head=data[offset:offset+(521 if source=='first' else 511)]
-        head=re.split(rb'\r?\n(?:Debugger message:|PLR FIRST |panic\(cpu )',head,maxsplit=1)[0]
-        record=result[source+'_panic']=dict(offset=offset,text=head.decode('utf8','replace').rstrip())
-        if match:=WD_HEAD.match(head):
-            record['watchdog_service']=match[1].decode()
-            record['induced_crashes']=int(match[2])
-            # Retain the dispatch context before the per-service statistics.
-            details=re.split(rb'\r?\nservice: ',head[match.end():],maxsplit=1)[0]
-            if queue:=re.search(rb'unresponsive dispatch queue\(s\): ([^\r\n]{1,160})',details):
-                record['queue_text']=queue[1].decode('utf8','replace').strip()
+        result[source+'_panic']=_panic(source,offset,head)
     last={}
     for m in LAST.finditer(data):
         text=m[0].decode('utf8','replace')
@@ -303,14 +552,15 @@ def inspect_xnu(path):
     result.update(service_trace(data))
     services={}
     for m in WATCH.finditer(data):
-        name=(m[1] or m[2]).decode()
-        service=services.setdefault(name,dict(actions=0))
-        if m[1]:
-            service.setdefault('first_action',m.start())
-            service.update(actions=service['actions']+1,last_action=m.start())
-        else:
-            service.setdefault('first_reply',m.start())
-            service['last_reply']=m.start()
+        _watch(services,m,m.start())
+    return _assess(result,services)
+
+def _assess(result,services):
+    offsets=result['first_offsets']
+    if 'accelerator' in offsets and 'backboardd_exec' in offsets:
+        result['accelerator_received_before_backboardd']=offsets['accelerator']<offsets['backboardd_exec']
+    if 'down' in offsets:
+        result['up_seen_after_down']=offsets.get('up',-1)>offsets['down']
     # watchdogd reports service names, not PIDs. A reply received before
     # the latest exec does not establish health after a relaunch.
     for name in MONITORED:
@@ -345,23 +595,34 @@ def inspect_xnu(path):
     result['next_unconfirmed']=gap
     return result
 
+def _metadata_bytes(path):
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size>8*1024**2:
+        raise ValueError('invalid boot metadata file')
+    with path.open('rb') as f:
+        data=f.read(info.st_size+1)
+    if len(data)!=info.st_size:raise ValueError('boot metadata changed while reading')
+    return data
+
 @functools.lru_cache(maxsize=1)
 def cache_catalog():
     path=Path(__file__).resolve().parent/'evidence/rehearsal-44/text-ranges.json'
-    data=path.read_bytes()
+    data=_metadata_bytes(path)
     if hashlib.sha256(data).hexdigest()!='7e847bf160ea46aece72c6a2427c7ab1ee321d26025c4d4610c20d746286ee48':
         raise ValueError('22G100 text range index mismatch')
     catalog=json.loads(data)
     return catalog,[r[0] for r in catalog['ranges']]
 
 def annotate_frames(x,folder,state):
-    if not (x.get('exit_stacks') or x.get('latest_samples') or x.get('last_task')):return
+    traps=x.get('springboard_traps',{})
+    if not (x.get('exit_stacks') or x.get('latest_samples') or x.get('last_task') or traps.get('samples')):return
     # Keep the live collector independent of the IPSW, symbol tools and image
     # metadata. A missing or stale optional table leaves the raw frames intact.
     if folder.name!=state['requested_nonce'] or not re.fullmatch('[0-9a-f]{16}',folder.name):return
-    info=json.loads((Path(__file__).resolve().parent/'out'/folder.name/'boot.json').read_bytes())
+    info=json.loads(_metadata_bytes(Path(__file__).resolve().parent/'out'/folder.name/'boot.json'))
     if (info['donor'],info['build'],info['image_sha256'])!=('D74AP','22G100',state['image']):return
     catalog,bases=cache_catalog()
+    if _trap and traps.get('samples'):_trap['annotate'](traps,catalog,bases)
     def label(token,slide=0):
         pc=int(token,16)-slide
         i=bisect.bisect_right(bases,pc)-1
@@ -406,7 +667,7 @@ def wire_tail(path):
     if not path.exists():return {}
     with path.open('rb') as f:
         f.seek(max(0,f.seek(0,2)-16384))
-        lines=f.read().splitlines()
+        lines=f.read(16384).splitlines()
     out={}
     for line in lines:
         try:r=json.loads(line)
@@ -426,7 +687,7 @@ def snapshot(folder,state):
     if 'first_panic' in xnu or 'raw_panic' in xnu:result='panic-observed'
     elif 'failure' in events:result='failed'
     elif capture.get('state')=='collector-error':result='collector-error'
-    elif capture.get('state') in ('no-device','no-callout','ambiguous-callout','disconnected','size-limit','time-limit'):
+    elif capture.get('state') in ('no-device','no-callout','ambiguous-callout','disconnected','size-limit','disk-limit','time-limit'):
         result='capture-ended' if xnu['bytes'] else 'no-xnu-bytes'
     return dict(simulation=(folder/'SIMULATION.txt').is_file(),boot_id=state['requested_nonce'],image=state['image'],phase=state['phase'],
                 updated=datetime.datetime.now().astimezone().isoformat(),outcome=result,
@@ -463,9 +724,14 @@ def brief(r):
         lines.append(f"电脑写出 {c['sent']:,} 字节  接收端确认 {c['device_bytes']:,} 字节  {c['device_blocks']} 块")
     if r['capture']:
         lines.append(f"串口 {r['capture']['state']}  xnu.log {x['bytes']:,} 字节")
+        if r['capture']['state']=='disk-limit':
+            lines.append('电脑可用空间达到 2 GiB 保留阈值，已停止本轮采集')
         for field,label in (('last_byte','Mac 最后收件'),('end_reason','读取结束'),('timing_error','收件时间索引错误')):
             if field in r['capture']:lines.append(label+'  '+r['capture'][field])
         if 'error' in r['capture']:lines.append(r['capture']['error'])
+    if view:=x.get('projection'):
+        lines.append(f"进程与栈详情只覆盖最近 {view['retained_records']} 条相关记录，已移出 {view['evicted_records']} 条。"
+                     f"诊断跳过超长记录 {view['oversized_records']} 条，看门狗超限记录 {view['watchdog_records_over_limit']} 条。原始日志保留。")
     panic=x.get('first_panic') or x.get('raw_panic')
     if panic:lines.append(f"首报原文偏移 {panic['offset']}  "+panic['text'].splitlines()[0])
     if panic and 'watchdog_service' in panic:
@@ -573,9 +839,9 @@ if __name__=='__main__':
     # Also works after a killed worker. Do not edit the archived directory.
     folder=Path(sys.argv[1])
     log=max(folder.glob('roundtrip-*.json'),key=lambda f:f.stat().st_mtime_ns)
-    state=json.loads(log.read_text())
+    state=json.loads(_metadata_bytes(log))
     state.setdefault('phase','archived')
     state['log']=log.name
     stats=folder/'xnu-usb.json'
-    if stats.is_file():state['events'].append([None,'xnu_capture',json.loads(stats.read_text())])
+    if stats.is_file():state['events'].append([None,'xnu_capture',json.loads(_metadata_bytes(stats))])
     print(json.dumps(snapshot(folder,state),indent=2,ensure_ascii=False))

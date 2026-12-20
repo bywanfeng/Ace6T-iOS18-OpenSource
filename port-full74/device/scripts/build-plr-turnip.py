@@ -40,6 +40,11 @@ METAL_PATCHES = (
     '0001-quartzcore-sites-per-dyld-shared-cache.patch',
     'zz-backboardd-diag-and-no-dup2.patch',
     'plr-d74-a829.patch',
+    'plr-icon-cpu.patch',
+    'plr-interaction-time.patch',
+    'plr-portrait-reflection.patch',
+    'plr-async-pipelines.patch',
+    'plr-wifi-ui.patch',
 )
 ADRENO_PM4 = TURNIP_DIR / 'AdrenoPM4'
 ABI_DIR = ROOT / 'work/turnip/Adreno740'

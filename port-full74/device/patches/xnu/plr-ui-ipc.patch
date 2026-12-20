@@ -1,0 +1,259 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -958,11 +958,56 @@
+ /* Owned by a single THREAD_CALL_OPTIONS_ONCE worker. Times are monotonic,
+  * all timestamps in ms, CPU in us. Last-run age is a sampled lower bound
+  * on off-CPU time, not proof the UI missed a frame. */
++static inline uint32_t plr_ui_limit(uint64_t);
++extern void plr_ui_ipc_take(unsigned, uint64_t, uint64_t *);
++struct plr_ui_ipc {
++	uint32_t sync, reply, block, err, us, peak, hold, lost;
++};
++
++static inline uint32_t
++plr_ui_us(uint64_t ticks)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(ticks, &ns);
++	return ns / 1000 > 99999999u ? 99999999u : (uint32_t)(ns / 1000);
++}
++
++static void
++plr_ui_ipc_fetch(unsigned slot, uint64_t tid, struct plr_ui_ipc *d)
++{
++	uint64_t v[8] = {0};
++	plr_ui_ipc_take(slot, tid, v);
++	uint64_t stamp = mach_absolute_time();
++	d->sync = plr_ui_limit(v[0]);
++	d->reply = plr_ui_limit(v[1]);
++	d->block = plr_ui_limit(v[2]);
++	d->err = plr_ui_limit(v[3]);
++	d->us = plr_ui_us(v[4]);
++	d->peak = plr_ui_us(v[5]);
++	d->hold = v[6] && v[6] < stamp ? plr_ui_us(stamp - v[6]) : 0;
++	d->lost = plr_ui_limit(v[7]);
++}
++
++static void
++plr_ui_ipc_fold(struct plr_ui_ipc *w, const struct plr_ui_ipc *s)
++{
++	w->sync = plr_ui_limit(w->sync + s->sync);
++	w->reply = plr_ui_limit(w->reply + s->reply);
++	w->block = plr_ui_limit(w->block + s->block);
++	w->err = plr_ui_limit(w->err + s->err);
++	w->us = w->us + s->us > 99999999u ? 99999999u : w->us + s->us;
++	w->peak = s->peak > w->peak ? s->peak : w->peak;
++	w->hold = s->hold;
++	w->lost = plr_ui_limit(w->lost + s->lost);
++}
++
+ struct plr_ui_point {
++	struct plr_ui_ipc ipc;
+ 	uint64_t ms, cpu;
+ 	uint32_t cs, fg, kind, hint, age;
+ };
+ struct plr_ui_window {
++	struct plr_ui_ipc ipc;
+ 	uint64_t start, end;
+ 	uint32_t fg, n, cpu, cs, run, queue, wait, hint, age, rq, gap;
+ };
+@@ -987,6 +1032,7 @@
+ 	if (w->n == 0) {
+ 		w->start = a->ms;
+ 	}
++	plr_ui_ipc_fold(&w->ipc, &b->ipc);
+ 	w->end = b->ms;
+ 	w->fg = b->fg;
+ 	w->n = plr_ui_limit(w->n + 1u);
+@@ -1023,6 +1069,13 @@
+ 	    "cpu=%u cs=%u run=%u queue=%u wait=%u hint=%u age=%u rq=%u gap=%u\n",
+ 	    w->end, touch, slot, w->fg, pre, plr_ui_limit(w->end - w->start), w->n,
+ 	    w->cpu, w->cs, w->run, w->queue, w->wait, w->hint, w->age, w->rq, w->gap);
++	const struct plr_ui_ipc *ipc = &w->ipc;
++	if (ipc->sync || ipc->reply || ipc->hold || ipc->lost) {
++		printf("PLR uiipc v1 ms=%llu touch=%llu slot=%u pre=%u span=%u sync=%u "
++		    "reply=%u block=%u err=%u us=%u peak=%u hold=%u lost=%u\n",
++		    w->end, touch, slot, pre, plr_ui_limit(w->end - w->start), ipc->sync,
++		    ipc->reply, ipc->block, ipc->err, ipc->us, ipc->peak, ipc->hold, ipc->lost);
++	}
+ }
+ 
+ static void
+@@ -1146,6 +1199,7 @@
+ 		struct plr_ui_point p = {0};
+ 		if (plr_ui_fetch(pid, tid, &p) &&
+ 		    tid == __atomic_load_n(&plr_ui_slots[slot].tid, __ATOMIC_ACQUIRE)) {
++			plr_ui_ipc_fetch(slot, tid, &p.ipc);
+ 			plr_ui_ingest(h, slot, tid, &p, event, starting, active, ending);
+ 		} else {
+ 			*h = (struct plr_ui_history){0};
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -384,6 +384,139 @@
+ 	return mr;
+ }
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++/* Exact exec main TIDs, published only by the opt-in sampler. Count two
++ * synchronous receive shapes, not arbitrary run-loop port receives. No
++ * messages or ports are inspected. Timer brackets include receive setup
++ * and results/copyout, not the earlier send. A continuation means the
++ * receive yielded. A long elapsed time alone does not prove a slow peer. */
++struct plr_ui_ipc_slot {
++	uint64_t tid, start, total, peak;
++	uint32_t busy, lost, seen, serial, kind, sync, reply, block, err;
++};
++static struct plr_ui_ipc_slot plr_ui_ipc_slots[3];
++static unsigned plr_ui_ipc_enabled;
++
++static inline struct plr_ui_ipc_slot *
++plr_ui_ipc_find(uint64_t tid)
++{
++	for (unsigned i = 0; i < 3; i++) {
++		struct plr_ui_ipc_slot *s = &plr_ui_ipc_slots[i];
++		if (__improbable(tid == __atomic_load_n(&s->tid, __ATOMIC_RELAXED))) {
++			return s;
++		}
++	}
++	return NULL;
++}
++
++/* Try once. Never wait for a diagnostic reader or defer any IPC action. */
++static inline bool
++plr_ui_ipc_claim(struct plr_ui_ipc_slot *s, uint64_t tid)
++{
++	if (__atomic_exchange_n(&s->busy, 1u, __ATOMIC_ACQUIRE)) {
++		__atomic_fetch_add(&s->lost, 1u, __ATOMIC_RELAXED);
++		return false;
++	}
++	if (__atomic_load_n(&s->tid, __ATOMIC_RELAXED) != tid) {
++		__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++		return false;
++	}
++	return true;
++}
++
++static inline bool
++plr_ui_ipc_begin(mach_msg_option64_t options, mach_msg_timeout_t timeout,
++    mach_port_name_t reply, mach_port_name_t receive)
++{
++	if (!__atomic_load_n(&plr_ui_ipc_enabled, __ATOMIC_RELAXED) ||
++	    ((options & MACH64_RCV_TIMEOUT) && !timeout)) {
++		return false;
++	}
++	unsigned kind;
++	if (options & MACH64_RCV_SYNC_WAIT) {
++		kind = 1;
++	} else if ((options & MACH64_SEND_MSG) && MACH_PORT_VALID(reply) && reply == receive) {
++		kind = 2;
++	} else {
++		return false;
++	}
++	uint64_t tid = thread_tid(current_thread());
++	struct plr_ui_ipc_slot *s = plr_ui_ipc_find(tid);
++	if (!s || !plr_ui_ipc_claim(s, tid)) {
++		return false;
++	}
++	s->serial = __atomic_load_n(&s->lost, __ATOMIC_RELAXED);
++	s->start = mach_absolute_time();
++	s->kind = kind;
++	__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++	return true;
++}
++
++static inline void
++plr_ui_ipc_end(bool continuation, mach_msg_return_t result)
++{
++	if (!__atomic_load_n(&plr_ui_ipc_enabled, __ATOMIC_RELAXED)) {
++		return;
++	}
++	uint64_t tid = thread_tid(current_thread());
++	struct plr_ui_ipc_slot *s = plr_ui_ipc_find(tid);
++	if (!s || !plr_ui_ipc_claim(s, tid)) {
++		return;
++	}
++	if (s->start && s->serial == __atomic_load_n(&s->lost, __ATOMIC_RELAXED)) {
++		uint64_t now = mach_absolute_time();
++		if (now >= s->start) {
++			uint64_t elapsed = now - s->start;
++			s->total += elapsed;
++			if (elapsed > s->peak) {
++				s->peak = elapsed;
++			}
++			s->sync += s->kind == 1;
++			s->reply += s->kind == 2;
++			s->block += continuation;
++			s->err += result != MACH_MSG_SUCCESS;
++		}
++	}
++	s->start = 0;
++	__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++}
++
++/* Called by the serial sampler only. A generation change discards prior
++ * samples and an unfinished receive. Absolute times stay internal. */
++void plr_ui_ipc_take(unsigned, uint64_t, uint64_t *);
++void
++plr_ui_ipc_take(unsigned slot, uint64_t tid, uint64_t *out)
++{
++	if (slot >= 3 || !tid) {
++		return;
++	}
++	struct plr_ui_ipc_slot *s = &plr_ui_ipc_slots[slot];
++	if (__atomic_exchange_n(&s->busy, 1u, __ATOMIC_ACQUIRE)) {
++		out[7] = 1;
++		return;
++	}
++	uint32_t loss = __atomic_load_n(&s->lost, __ATOMIC_RELAXED);
++	if (__atomic_load_n(&s->tid, __ATOMIC_RELAXED) != tid) {
++		s->start = 0;
++		__atomic_store_n(&s->tid, tid, __ATOMIC_RELEASE);
++		__atomic_store_n(&plr_ui_ipc_enabled, 1u, __ATOMIC_RELEASE);
++	} else {
++		out[0] = s->sync;
++		out[1] = s->reply;
++		out[2] = s->block;
++		out[3] = s->err;
++		out[4] = s->total;
++		out[5] = s->peak;
++		out[6] = s->serial == loss ? s->start : 0;
++		out[7] = (uint32_t)(loss - s->seen);
++	}
++	s->seen = loss;
++	s->sync = s->reply = s->block = s->err = 0;
++	s->total = s->peak = 0;
++	__atomic_store_n(&s->busy, 0u, __ATOMIC_RELEASE);
++}
++#endif
++
+ void
+ mach_msg_receive_continue(void)
+ {
+@@ -399,6 +532,9 @@
+ #endif /* MACH_FLIPC */
+ 
+ 	mr = mach_msg_receive_results(NULL);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++	plr_ui_ipc_end(true, mr);
++#endif
+ 	thread_syscall_return(mr);
+ }
+ 
+@@ -1049,8 +1185,17 @@
+ 			sync_send = (mach_port_name_t)mr_lp;
+ 		}
+ 
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++		bool plr_traced = plr_ui_ipc_begin(option64, msg_timeout,
++		    (mach_port_name_t)(mr_lp >> 32), rcv_name);
++#endif
+ 		mr = mach_msg_trap_receive(msg_addr, aux_addr, option64,
+ 		    msg_timeout, sync_send, msg_size, aux_size, rcv_name);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
++		if (plr_traced) {
++			plr_ui_ipc_end(false, mr);
++		}
++#endif
+ 	}
+ 
+ end:

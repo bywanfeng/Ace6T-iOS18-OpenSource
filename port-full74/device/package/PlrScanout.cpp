@@ -214,9 +214,27 @@ IOReturn submitSurfaceFrame(IOService *provider,OSObject *surface,IOMemoryMap *c
     uint64_t allocation,uint64_t stride,uint64_t width,uint64_t height,
     uint32_t format,uint32_t planes) {
     auto *node=scanoutFor(provider);
-    if (!node || !memory || width!=plrdisplay::geometry.viewW || height!=plrdisplay::geometry.viewH ||
-        format!=bgra || planes || stride<width*4 || stride>65536 || stride%4 ||
-        allocation<stride*height || allocation>memory->getLength()) return kIOReturnBadArgument;
+    if (!node || !memory) return kIOReturnBadArgument;
+    const uint64_t length=memory->getLength();
+    // Check geometry first so malformed 64-bit dimensions never feed a product.
+    const bool valid=width==plrdisplay::geometry.viewW && height==plrdisplay::geometry.viewH &&
+        format==bgra && !planes && stride>=width*4 && stride<=65536 && !(stride%4) &&
+        allocation>=stride*height && allocation<=length;
+#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837)
+    // Sample the first accepted shape and bounded rejections. This descriptor
+    // is the proposed scanout source, not necessarily the faulting CA surface.
+    static unsigned sampled,rejected;
+    if (!valid || !__atomic_load_n(&sampled,__ATOMIC_RELAXED)) {
+        const unsigned n=valid ? 1 : __atomic_add_fetch(&rejected,1u,__ATOMIC_RELAXED);
+        if (valid ? !__atomic_exchange_n(&sampled,1u,__ATOMIC_RELAXED) :
+            (n<=8 || !(n & (n-1)))) {
+            IOLog("PLR surface bounds ok=%u n=%u w=%llu h=%llu stride=%llu alloc=%llu "
+                  "length=%llu format=%x planes=%u\n",
+                  unsigned(valid),n,width,height,stride,allocation,length,format,planes);
+        }
+    }
+#endif
+    if (!valid) return kIOReturnBadArgument;
     node->retain();
     memory->retain();
     Frame frame{nullptr,memory,allocation,stride,uint32_t(width),uint32_t(height),format,planes};

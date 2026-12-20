@@ -29,7 +29,7 @@ struct Router {
     unsigned head, depth, node, port, locatorQueries, locatorReplies, malformed, sendErrors;
     uint64_t second, deadline, summary;
     uint16_t serial;
-    bool expired;
+    bool expired, stalled;
     Stream streams[Count];
 };
 Router router;
@@ -220,10 +220,17 @@ bool plr_motion_poll(bool streams) {
     }
     if (r.channel->up) pump(now);
     if (now >= r.deadline) {
-        logStats("timeout");
-        r.expired = true;
-        plr_motion_stop_hid();
+        // Only pump() consuming a new sample can renew the deadline.
+        // A bound audio route may still need GLINK. Keep accepting fresh
+        // sensor replies without republishing the previous measurement.
+        if (!r.stalled) logStats("timeout");
+        r.stalled = true;
         return false;
+    }
+    if (r.stalled) {
+        r.stalled = false;
+        logStats("recovered");
+        r.summary = now + 30 * r.second;
     }
     if (now >= r.summary) {
         logStats("poll");
@@ -232,6 +239,8 @@ bool plr_motion_poll(bool streams) {
     return true;
 }
 void plr_motion_finish() {
-    if (!router.expired) logStats("link down");
+    if (router.expired) return;
+    if (!router.stalled || (router.link && router.link->broken)) logStats("link down");
+    router.expired = true;
     plr_motion_stop_hid();
 }

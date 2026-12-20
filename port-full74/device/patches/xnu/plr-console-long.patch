@@ -1,0 +1,153 @@
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index 950d637..648c52e 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -506,6 +506,19 @@ console_resume()
+ 	console_suspended = false;
+ }
+ 
++static void plr_console_native(char *, int);
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++void plr_console_write_long(char *, int, const char *, int);
++
++void
++plr_console_write_long(char *str, int size, const char *usb, int bytes)
++{
++	/* Submit the entire USB record in one existing nonblocking write. */
++	plr_usb_write(usb, bytes);
++	plr_console_native(str, size);
++}
++#endif
++
+ /**
+  * Write a string of characters to the underlying video or serial console in a
+  * synchronized manner. By synchronizing access to a global console buffer, this
+@@ -529,6 +542,14 @@ console_write(char *str, int size)
+ {
+ #if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ 	plr_usb_write(str, size);
++#endif
++	plr_console_native(str, size);
++}
++
++static void
++plr_console_native(char *str, int size)
++{
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
+ 	plr_terminal_write(str, size);
+ #endif
+ 	if (disableConsoleOutput) {
+diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
+index b1ca47a..f35f179 100644
+--- a/osfmk/console/serial_general.c
++++ b/osfmk/console/serial_general.c
+@@ -155,6 +155,81 @@ console_printbuf_state_init(struct console_printbuf_state * data, int write_on_n
+ 	}
+ }
+ 
++// Preserve the original UART and terminal prefix, including its byte limit.
++// Each active printf owns its own spill until newline or printbuf_clear.
++// No allocation, sleep, per-CPU pinning or stack/ABI growth on this path.
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++#define PLR_CONS_LINES 16u
++#define PLR_CONS_BYTES 4096u
++#define PLR_CONS_SHIFT 8
++#define PLR_CONS_SKIP (PLR_CONS_LINES + 1)
++extern int plr_usb_console_attached(void);
++extern void plr_console_write_long(char *, int, const char *, int);
++static struct plr_cons_line {
++	unsigned int used;
++	char bytes[PLR_CONS_BYTES + 32];
++} plr_cons_lines[PLR_CONS_LINES];
++static unsigned int plr_cons_busy;
++static const char plr_cons_cut[] = " [PLR console clipped]\n";
++
++static void
++plr_cons_append(struct console_printbuf_state *info, int ch)
++{
++	unsigned slot = (unsigned)info->flags >> PLR_CONS_SHIFT;
++	if (slot == 0) {
++		// Reserve at most once per line. First byte over the original
++		// limit is the only point at which we can still keep every byte.
++		slot = PLR_CONS_SKIP;
++		if (plr_usb_console_attached()) {
++			unsigned free_bits = ~__atomic_load_n(&plr_cons_busy, __ATOMIC_RELAXED) &
++			    ((1u << PLR_CONS_LINES) - 1u);
++			while (free_bits) {
++				unsigned i = (unsigned)__builtin_ctz(free_bits);
++				unsigned mask = 1u << i;
++				if (!(__atomic_fetch_or(&plr_cons_busy, mask, __ATOMIC_ACQUIRE) & mask)) {
++					struct plr_cons_line *line = &plr_cons_lines[i];
++					line->used = (unsigned)info->pos;
++					__builtin_memcpy(line->bytes, info->str, line->used);
++					slot = i + 1;
++					break;
++				}
++				free_bits &= ~mask;
++			}
++		}
++		info->flags |= (int)(slot << PLR_CONS_SHIFT);
++	}
++	if (slot <= PLR_CONS_LINES) {
++		struct plr_cons_line *line = &plr_cons_lines[slot - 1];
++		if (line->used < PLR_CONS_BYTES) {
++			line->bytes[line->used++] = (char)ch;
++		} else if (line->used == PLR_CONS_BYTES) {
++			__builtin_memcpy(line->bytes + line->used, plr_cons_cut, sizeof(plr_cons_cut) - 1);
++			line->used += (unsigned)sizeof(plr_cons_cut) - 1;
++		}
++	}
++}
++#endif
++
++static void
++plr_cons_finish(struct console_printbuf_state *info)
++{
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++	unsigned slot = (unsigned)info->flags >> PLR_CONS_SHIFT;
++	info->flags &= (1 << PLR_CONS_SHIFT) - 1;
++	if (slot && slot <= PLR_CONS_LINES) {
++		struct plr_cons_line *line = &plr_cons_lines[slot - 1];
++		if (plr_usb_console_attached()) {
++			plr_console_write_long(info->str, info->pos, line->bytes, (int)line->used);
++		} else {
++			console_write(info->str, info->pos);
++		}
++		__atomic_fetch_and(&plr_cons_busy, ~(1u << (slot - 1)), __ATOMIC_RELEASE);
++		return;
++	}
++#endif
++	console_write(info->str, info->pos);
++}
++
+ void
+ console_printbuf_putc(int ch, void * arg)
+ {
+@@ -176,12 +251,17 @@ console_printbuf_putc(int ch, void * arg)
+ 			info->str[info->pos] = (char)ch;
+ 			info->pos += 1;
+ 		}
++#if DEVELOPMENT && defined(ARM64_BOARD_CONFIG_BCM2837) && defined(__arm64__)
++		else {
++			plr_cons_append(info, ch);
++		}
++#endif
+ 	}
+ 
+ 	info->str[info->pos] = '\0';
+ 	/* if newline, then try output to console */
+ 	if (ch == '\n' && info->flags & CONS_PB_WRITE_NEWLINE) {
+-		console_write(info->str, info->pos);
++		plr_cons_finish(info);
+ 		info->pos            = 0;
+ 		info->str[info->pos] = '\0';
+ 	}
+@@ -191,7 +271,7 @@ void
+ console_printbuf_clear(struct console_printbuf_state * info)
+ {
+ 	if (info->pos != 0) {
+-		console_write(info->str, info->pos);
++		plr_cons_finish(info);
+ 	}
+ 	info->pos = 0;
+ 	info->str[info->pos] = '\0';

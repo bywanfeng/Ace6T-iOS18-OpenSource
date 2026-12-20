@@ -6,6 +6,8 @@ static_assert(VM_WIMG_RT==(VM_WIMG_WCOMB|VM_MEM_RT),"22G100 PLR normal noncached
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/boot.h>
 #include "PlrDisplay.hpp"
+#include "PlrSwipe.hpp"
+#include "PlrCadence.hpp"
 extern "C" unsigned pmap_cache_attributes(ppnum_t);
 extern "C" void flush_dcache64(addr64_t,unsigned,int);
 namespace {
@@ -21,8 +23,124 @@ bool console(PE_Video &v){
                  unsigned(v.v_width),unsigned(v.v_height));
 }
 unsigned drawing,posted;
+unsigned attempts,rejected;
+PresentSampler sampler{};
+HidHistory hidHistory{};
+PostedFrame lastPost{};
+SwipeWindow swipeWindow{};
+GapTotals gapTotals{};
+GapPoll gapPoll{};
+Cadence cadence{};
+unsigned updatingWindow;
+uint64_t previousStart;
+
+uint64_t absoluteUs(uint64_t ticks) {
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(ticks,&ns);
+    return ns/1000;
+}
+void reportGap(const GapEvent &e) {
+    IOLog("PLR gap v1 f=%u hid=%u kind=%u phase=%u input_us=%llu retire_us=%llu gap_us=%llu age_us=%llu\n",
+          e.frame,e.sequence,e.kind,e.phase,e.input,e.retire,e.gap,e.age);
+}
+unsigned micros(uint64_t ticks) {
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(ticks,&ns);
+    return presentUs(ns);
+}
+void reportPresent(unsigned number,IOReturn status,unsigned gap,unsigned prep,
+                   const PresentTiming &t,unsigned finish,unsigned total) {
+    IOLog("PLR present v1 n=%u result=%u path=%u gap_us=%u prepare_us=%u import_us=%u build_us=%u "
+          "submit_us=%u release_us=%u check_us=%u store_us=%u finish_us=%u total_us=%u checked=%u\n",
+          number,unsigned(status),unsigned(t.path),gap,presentStageUs(prep),presentStageUs(micros(t.import)),
+          presentStageUs(micros(t.build)),presentStageUs(micros(t.submit)),presentStageUs(micros(t.release)),
+          presentStageUs(micros(t.check)),presentStageUs(micros(t.store)),presentStageUs(finish),total,unsigned(t.checked));
+}
+IOReturn rejectedPresent(unsigned number,IOReturn status) {
+    // There is no scanout lease here. Never touch the current writer's state.
+    if(presentRare(__atomic_add_fetch(&rejected,1u,__ATOMIC_RELAXED)))
+        reportPresent(number,status,0,0,PresentTiming{},0,0);
+    return status;
+}
 }
 extern "C" volatile uint32_t native_legacy_retired_frames = 0;
+extern "C" void plr_hid_accepted(unsigned phase) {
+    hidHistory.push(mach_absolute_time(),phase,gapTotals.latest());
+}
+extern "C" unsigned plr_last_hid(uint64_t cutoff,uint64_t *us) {
+    const auto mark=hidHistory.before(cutoff);
+    if(us)*us=absoluteUs(mark.ticks);
+    return mark.sequence;
+}
+extern "C" unsigned plr_swipe_token(void) {
+    return __atomic_load_n(&posted,__ATOMIC_ACQUIRE);
+}
+// Single periodic UI sampler, independent of display progress. Pending is
+// time since an accepted HID report without a newer software retirement.
+// It cannot tell whether the UI intended to animate or redraw.
+extern "C" void plr_swipe_poll(uint64_t ticks) {
+    using namespace plrdisplay;
+    const uint64_t now=absoluteUs(ticks);
+    const bool due=gapPoll.due(now);
+    unsigned frame=0;
+    uint64_t prior=0;
+    GapBins bins[3]{};
+    if(!gapTotals.snapshot(frame,prior,due?bins:nullptr) || prior>ticks)return;
+    const auto first=hidHistory.before(ticks).earliestAfter(prior);
+    GapEvent event{};
+    if(first.sequence && prior==gapTotals.latest() &&
+       gapPoll.pending(frame,absoluteUs(prior),first,absoluteUs(first.ticks),now,event))
+        reportGap(event);
+    if(!due || !gapPoll.publish(frame,now))return;
+    for(unsigned k=0;k<PaceKinds;++k) {
+        PaceValues v{};
+        if(!cadence.metric[k].read(v) || !v.total)continue;
+        const auto &b=v.bins;
+        IOLog("PLR pace v1 n=%u kind=%u total=%u sum_us=%llu peak_us=%llu bins=%u,%u,%u,%u,%u,%u,%u,%u\n",
+              gapPoll.sample,k,v.total,v.sum,v.peak,b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]);
+    }
+    for(unsigned k=0;k<3;++k) {
+        const auto &b=bins[k];
+        IOLog("PLR gapstat v1 sample=%u kind=%u total=%u lt17=%u lt34=%u lt50=%u lt100=%u "
+              "lt500=%u lt1000=%u lt5000=%u ge5000=%u peak_us=%llu\n",
+              gapPoll.sample,k,b.total(),b.bins[0],b.bins[1],b.bins[2],b.bins[3],
+              b.bins[4],b.bins[5],b.bins[6],b.bins[7],b.peak);
+    }
+}
+// Called after the real legacy-family completion returns. The preceding HID
+// event is a temporal neighbour only. No vblank or causal claim is implied.
+extern "C" void plr_swipe_retired(unsigned previous,uint64_t valid,uint64_t confirmed,uint64_t retired) {
+    using namespace plrdisplay;
+    SwipeFrame row{};
+    if(!lastPost.match(previous,valid,confirmed,retired,row))return;
+    const auto mark=hidHistory.before(valid);
+    row.hid=absoluteUs(mark.ticks);
+    row.sequence=mark.sequence;
+    row.phase=mark.phase;
+    row.valid=absoluteUs(row.valid);
+    row.start=absoluteUs(row.start);
+    row.post=absoluteUs(row.post);
+    row.retire=absoluteUs(row.retire);
+    SwipeSample samples[3]{};
+    GapEvent event{};
+    if(__atomic_exchange_n(&updatingWindow,1u,__ATOMIC_ACQUIRE))return;
+    const uint64_t prior=gapTotals.latest();
+    unsigned contact=0;
+    const auto near=hidHistory.before(retired,&contact);
+    const auto first=near.earliestAfter(prior);
+    cadence.retire(row.frame,row.valid,row.start,row.retire,contact,near.phase,absoluteUs(near.ticks));
+    const bool emit=gapTotals.record(row.frame,retired,row.retire,absoluteUs(prior),
+                                     first,absoluteUs(first.ticks),event);
+    const unsigned count=swipeWindow.push(row,samples);
+    __atomic_store_n(&updatingWindow,0u,__ATOMIC_RELEASE);
+    if(emit)reportGap(event);
+    for(unsigned i=0;i<count;++i) {
+        const auto &s=samples[i].row;
+        IOLog("PLR swipe v1 n=%u f=%u hid=%u phase=%u hid_us=%llu valid_us=%llu start_us=%llu "
+              "post_us=%llu retire_us=%llu mode=%u\n",s.attempt,s.frame,s.sequence,s.phase,
+              s.hid,s.valid,s.start,s.post,s.retire,samples[i].mode);
+    }
+}
 extern "C" void plr_frame_overlay(void);
 extern "C" void plr_smp_report(void);
 // A busy writer must not hide previously completed copies from the sampler.
@@ -53,16 +171,21 @@ bool plr_console_geometry(plrtouch::Layout &out){
 // The source must remain pinned and immutable until return. No user client.
 IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t stride,IOMemoryDescriptor *allocation){
     using namespace plrdisplay;
+    const unsigned number=__atomic_add_fetch(&attempts,1u,__ATOMIC_RELAXED);
     PE_Video v{};
     if(!scan || !canvas || !console(v) || scan->getPhysicalAddress()!=v.v_baseAddr ||
        scan->getLength()!=v.v_height*v.v_rowBytes || scan->getMemoryDescriptor()==canvas ||
        stride<4*geometry.viewW || stride>65536 || (stride&3) ||
-       canvas->getLength()!=stride*geometry.viewH)return kIOReturnBadArgument;
+       canvas->getLength()!=stride*geometry.viewH)return rejectedPresent(number,kIOReturnBadArgument);
     unsigned idle=0;
-    if(!__atomic_compare_exchange_n(&drawing,&idle,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return kIOReturnBusy;
+    if(!__atomic_compare_exchange_n(&drawing,&idle,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))
+        return rejectedPresent(number,kIOReturnBusy);
     // Inherit the IOSurface memory type. A forced write-back alias of a
     // write-combined surface can expose stale lines to the A829.
     const uint64_t start=mach_absolute_time();
+    const uint64_t gapTicks=previousStart && start>=previousStart ? start-previousStart : 0;
+    previousStart=start;
+    PresentTiming timing{};
     auto *src=canvas->map(kIOMapAnywhere|kIOMapReadOnly);
     uint64_t checked=start,ready=start,finish=start;
     bool noncached=true;
@@ -96,8 +219,15 @@ IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t s
             else
                 __asm__ volatile("dsb sy" ::: "memory");
             ready=mach_absolute_time();
-            scaled=plr_gpu_scale(allocation,a,b);
-            status=(scaled || render(a,b))?kIOReturnSuccess:kIOReturnBadArgument;
+            timing.combine=(scan->getMapOptions()&kIOMapCacheMask)==kIOMapWriteCombineCache;
+            scaled=plr_gpu_scale(allocation,a,b,timing);
+            if(scaled)status=kIOReturnSuccess;
+            else {
+                const uint64_t cpuStart=mach_absolute_time();
+                status=render(a,b)?kIOReturnSuccess:kIOReturnBadArgument;
+                timing.storeEnd=mach_absolute_time();
+                timing.store=timing.storeEnd-cpuStart;
+            }
         }else status=kIOReturnBadArgument;
         // The scanout lease is still exclusive. Never write to the IOSurface.
         if(status==kIOReturnSuccess)plr_frame_overlay();
@@ -107,8 +237,16 @@ IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t s
     }
     const unsigned frame=status==kIOReturnSuccess?__atomic_add_fetch(&posted,1u,__ATOMIC_RELEASE):0;
     if(frame)__atomic_add_fetch(&native_legacy_retired_frames,1u,__ATOMIC_RELEASE);
+    // End at software posting. Queue retirement and physical scanout occur
+    // outside this call. Only this lease holder updates the sample counters.
+    const uint64_t end=mach_absolute_time();
+    if(frame)lastPost.save(number,frame,start,end);
+    const unsigned elapsed=micros(end-start),gap=micros(gapTicks);
+    if(frame && scaled)cadence.scaled(timing.burst,elapsed,micros(timing.submit),micros(timing.store));
+    const bool periodic=presentPeriodic(frame);
+    const bool trace=periodic || timing.checked || sampler.extra(timing.path,unsigned(status),elapsed,gap);
     __atomic_store_n(&drawing,0u,__ATOMIC_RELEASE);
-    if(frame && (frame==1 || frame==16 || frame==64 || frame==128 || frame==512 || !(frame&2047u))){
+    if(periodic){
         uint64_t prep=0,copy=0,total=0,sync=0;
         absolutetime_to_nanoseconds(ready-checked,&sync);
         absolutetime_to_nanoseconds(ready-start,&prep);
@@ -117,6 +255,11 @@ IOReturn plr_present_frame(IOMemoryMap *scan,IOMemoryDescriptor *canvas,size_t s
         if(frame==1 || frame==128)plr_smp_report();
         IOLog("PLR copy F%u src=%x dst=%x prep_us=%llu copy_us=%llu total_us=%llu a829=%u wimg=%x sync_us=%llu\n",
               frame,mode,unsigned(scan->getMapOptions()&kIOMapCacheMask),prep/1000,copy/1000,total/1000,unsigned(scaled),firstWimg,sync/1000);
+    }
+    if(trace) {
+        const unsigned prep=micros((timing.storeEnd ? ready : end)-start);
+        const unsigned tail=timing.storeEnd ? micros(end-timing.storeEnd) : 0;
+        reportPresent(number,status,gap,prep,timing,tail,elapsed);
     }
     return status;
 }
