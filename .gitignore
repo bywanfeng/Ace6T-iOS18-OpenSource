@@ -4,6 +4,8 @@
 
 !.gitignore
 !/README.md
+!/CONTRIBUTING.md
+!/SECURITY.md
 !GOAL.md
 !TECH-DEBT.md
 !env.sh
